@@ -78,3 +78,44 @@ test('a failed saved-chat RPC or an RPC ID with a peer never bypasses E2EE', asy
   await expect.poll(() => page.evaluate(() => window.__deliveryTest.alerts.length)).toBe(1);
   expect(await page.evaluate(() => window.__deliveryTest.sent)).toEqual([]);
 });
+
+test('two tabs keep independent durable sends and deliver each one only once', async ({ context, page }) => {
+  const other = await context.newPage();
+  await Promise.all([page.goto(fixture), other.goto(fixture)]);
+  await Promise.all([page, other].map(async (tab) => tab.evaluate(() => window.__deliveryTest.online(false))));
+  const queued = await Promise.all([page, other].map(async (tab, index) =>
+    tab.evaluate((number) => window.__deliveryTest.send(`Tab ${number}`), index)));
+  expect(queued.every((id) => typeof id === 'string')).toBe(true);
+  for (const tab of [page, other]) {
+    await expect.poll(() => tab.evaluate(() => window.__deliveryTest.state.queue.map((item) => item.queueId).sort())).toEqual([...queued].sort());
+  }
+  await Promise.all([page, other].map(async (tab) => tab.evaluate(() => window.__deliveryTest.online(true))));
+  await expect.poll(async () => {
+    const attempts = await Promise.all([page, other].map(async (tab) => tab.evaluate(() => window.__deliveryTest.sent.map((args) => args[5]))));
+    return attempts.flat().sort();
+  }).toEqual([...queued].sort());
+  for (const tab of [page, other]) {
+    await expect.poll(() => tab.evaluate(() => window.__deliveryTest.state.queue.length)).toBe(0);
+  }
+  const persisted = await page.evaluate(() => window.__deliveryTest.readCache());
+  expect(persisted.map((item) => item.id).sort()).toEqual([...queued].sort());
+  expect(persisted.every((item) => !item.isPending && !item.isOptimistic && !item.isFailed)).toBe(true);
+});
+
+test('discarding a failed send removes it from the outbox and cache after reload', async ({ page }) => {
+  await page.goto(fixture);
+  await page.evaluate(() => {
+    window.__deliveryTest.online(false);
+    window.__deliveryTest.modes.group = 'permission';
+  });
+  const queued = await page.evaluate(() => window.__deliveryTest.send('Message to remove'));
+  expect(queued).toBeTruthy();
+  await page.evaluate(() => window.__deliveryTest.online(true));
+  await expect.poll(() => page.evaluate(() => window.__deliveryTest.state.queue[0]?.isFailed)).toBe(true);
+  await expect.poll(() => page.evaluate(async () => (await window.__deliveryTest.readCache())[0]?.isFailed)).toBe(true);
+  await page.evaluate((id) => window.__deliveryTest.discard(id), queued);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => window.__deliveryTest.state.queue.length)).toBe(0);
+  expect(await page.evaluate(() => window.__deliveryTest.readCache())).toEqual([]);
+  expect(await page.evaluate(() => window.__deliveryTest.readLegacy())).toBeNull();
+});

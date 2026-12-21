@@ -82,12 +82,12 @@ control.reject = (id = 'B') => {
   control[id].send('chat', 'call-rejected', { senderId: id, callId: control[id].state.callId });
   control[id].setState(previous => ({ ...previous, status: 'ended' }));
 };
-control.inject = async (event, payload) => {
-  const peer = control.channels.find((item) => item.owner === 'B');
+control.inject = async (event, payload, recipient = 'B') => {
+  const peer = control.channels.find((item) => item.owner === recipient);
   const counter = (control.injectionCounter = (control.injectionCounter || 1000) + 1);
   for (const listener of peer.listeners.filter((item) => item.event === event)) {
     await listener.callback({ payload: { e2ee: 2, envelope: {
-      chatId: 'chat', eventType: 'call-signal', senderDeviceId: 'device-A',
+      chatId: 'chat', eventType: 'call-signal', senderDeviceId: recipient === 'A' ? 'device-B' : 'device-A',
       decoded: { event, payload, counter, dtlsFingerprint: null }
     } } });
   }

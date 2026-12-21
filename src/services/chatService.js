@@ -107,6 +107,17 @@ function buildDefaultMockChats(userId) {
 
 const CHAT_SELECT = 'id, name, type, avatar, avatar_color, bio, username, created_by, settings';
 
+// Leave existing server installs usable while migrations and clients roll out.
+// Never fall back to deleting membership when a hide operation is unavailable.
+function isMissingManagementRpc(error) {
+  return ['PGRST202', '42883'].includes(error?.code);
+}
+
+async function setPersonalChatHidden(chatId, hidden) {
+  const { error } = await supabase.rpc('set_personal_chat_hidden', { p_chat_id: chatId, p_hidden: hidden });
+  if (error && (hidden || !isMissingManagementRpc(error))) throw error;
+}
+
 export const chatService = {
   fetchChats: async (userId) => {
     if (isSupabaseConfigured) {
@@ -194,9 +205,16 @@ export const chatService = {
       if (membersResult.error) throw membersResult.error;
       const allMembersRaw = membersResult.data;
 
-      const { data: latestMessages, error: latestMessagesError } = await supabase
-        .rpc('get_latest_chat_messages', { p_chat_ids: chatIds });
+      const [
+        { data: latestMessages, error: latestMessagesError },
+        { data: hiddenChats, error: hiddenChatsError }
+      ] = await Promise.all([
+        supabase.rpc('get_latest_chat_messages', { p_chat_ids: chatIds }),
+        supabase.rpc('get_hidden_personal_chats')
+      ]);
       if (latestMessagesError) throw latestMessagesError;
+      if (hiddenChatsError && !isMissingManagementRpc(hiddenChatsError)) throw hiddenChatsError;
+      const hiddenByChat = new Map((hiddenChats || []).map((row) => [row.chat_id, row.hidden_at]));
 
       const latestMessagesMap = {};
       (latestMessages || []).forEach(message => {
@@ -206,6 +224,9 @@ export const chatService = {
       return (chatList || []).map((chat) => {
         const membersRaw = (allMembersRaw || []).filter(m => m.chat_id === chat.id);
         const membership = (memberships || []).find(m => m.chat_id === chat.id);
+        // Legacy leave-based deletion could retain a creator-only chat row.
+        // Do not list it again if the current account has no membership.
+        if (chat.type === 'personal' && chat.id !== savedMessagesChatId && !membership) return null;
 
         const formattedMembers = membersRaw.map(m => ({
           id: m.profile_id,
@@ -231,6 +252,10 @@ export const chatService = {
         }
 
         const latestMsg = latestMessagesMap[chat.id] || null;
+        const hiddenAt = hiddenByChat.get(chat.id);
+        if (hiddenAt && (!latestMsg || Date.parse(latestMsg.created_at) <= Date.parse(hiddenAt))) {
+          return null;
+        }
         const cryptoConversation = e2eeConversationMap.get(chat.id) || null;
         let messages = [];
         if (latestMsg) {
@@ -396,6 +421,7 @@ export const chatService = {
           .rpc('ensure_personal_chat', { p_target_profile_id: profile.id });
         if (personalChatError) throw personalChatError;
         if (!personalChatId) throw new Error('Сервер не вернул идентификатор личного чата.');
+        await setPersonalChatHidden(personalChatId, false);
         return {
           id: personalChatId,
           targetUserId: profile.id,
@@ -525,7 +551,9 @@ export const chatService = {
       const isCreator = createdBy === userId;
       const isPersonal = chatType === 'personal';
 
-      if (isCreator && !isPersonal) {
+      if (isPersonal) {
+        await setPersonalChatHidden(chatId, true);
+      } else if (isCreator) {
         const { error } = await supabase
           .from('chats')
           .delete()
@@ -631,6 +659,9 @@ export const chatService = {
       if (!data || !data.chat_id) {
         throw new Error('Сервер не вернул идентификатор чата.');
       }
+      if (data.type === 'personal' && data.status === 'personal_created') {
+        await setPersonalChatHidden(data.chat_id, false);
+      }
       return {
         id: data.chat_id,
         type: data.type,
@@ -692,6 +723,41 @@ export const chatService = {
       name: cleanInvite,
       status: 'personal_created'
     };
+  },
+
+  removeChatMember: async (chatId, profileId, options = {}) => {
+    if (!isSupabaseConfigured) return true;
+    const { data, error } = await supabase.rpc('remove_chat_member', {
+      p_chat_id: chatId,
+      p_profile_id: profileId,
+      p_block_rejoin: options.blockRejoin === true
+    });
+    if (error) throw error;
+    return data === true;
+  },
+
+  restoreChatMemberAccess: async (chatId, profileId) => {
+    if (!isSupabaseConfigured) return true;
+    const { data, error } = await supabase.rpc('restore_chat_member_access', {
+      p_chat_id: chatId,
+      p_profile_id: profileId
+    });
+    if (error) throw error;
+    return data === true;
+  },
+
+  revokeChatInvites: async (chatId) => {
+    if (!isSupabaseConfigured) return 0;
+    const { data, error } = await supabase.rpc('revoke_chat_invites', { p_chat_id: chatId });
+    if (error) throw error;
+    return data;
+  },
+
+  rotateChatInvite: async (chatId) => {
+    if (!isSupabaseConfigured) return null;
+    const { data, error } = await supabase.rpc('rotate_chat_invite', { p_chat_id: chatId });
+    if (error) throw error;
+    return data;
   },
 
   createChatInvite: async (chatId) => {

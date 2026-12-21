@@ -86,7 +86,7 @@ function Harness() {
   setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
  const activeChat = chats.find(chat => chat.id === ui.activeChatId);
  const actions = useChatActions({ currentUser: user, chats, setChats, activeChatId: ui.activeChatId,
-  setActiveChatId: ui.setActiveChatId, fetchChats: noop, setOfflineQueue: setQueue,
+  setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: async (item) => { setQueue((previous) => [...previous, item]); return true; },
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  React.useEffect(() => { setActiveChatId('source'); }, [setActiveChatId]);
  React.useEffect(() => { localStorage.setItem('operations-messages', JSON.stringify(chats)); }, [chats]);

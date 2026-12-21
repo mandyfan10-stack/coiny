@@ -1,8 +1,10 @@
 package com.getcapacitor.myapp;
 
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 
 import android.content.Context;
+import android.content.Intent;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -17,10 +19,13 @@ import org.junit.runner.RunWith;
 public class ExampleInstrumentedTest {
 
     @Test
-    public void useAppContext() throws Exception {
-        // Context of the app under test.
+    public void coinyHasTheExpectedLauncher() {
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
-        assertEquals("com.getcapacitor.app", appContext.getPackageName());
+        assertEquals("com.coingram.chat", appContext.getPackageName());
+        Intent launcher = appContext.getPackageManager().getLaunchIntentForPackage(appContext.getPackageName());
+        assertNotNull(launcher);
+        assertNotNull(launcher.getComponent());
+        assertEquals("com.coingram.chat.MainActivity", launcher.getComponent().getClassName());
     }
 }

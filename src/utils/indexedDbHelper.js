@@ -195,40 +195,164 @@ export function getOfflineDbSchemaVersion() {
   return DB_VERSION;
 }
 
-export async function saveEncryptedOfflineQueue(userId, queue) {
-  const generation = databaseGeneration;
-  const context = `queue:${userContext(userId)}`;
+const queueEntryPrefix = (userId) => ['entry', userContext(userId)];
+const queueEntryKey = (userId, queueId) => [...queueEntryPrefix(userId), queueId];
+const queueEntryContext = (userId, queueId) => JSON.stringify(queueEntryKey(userId, queueId));
+
+function isOwnedQueueEntry(item, userId) {
+  return item?.senderId === userId && typeof item.queueId === 'string'
+    && typeof item.optimisticId === 'string';
+}
+
+async function encryptQueueEntry(userId, item, key) {
+  // Object URLs do not survive a reload and the associated blob has its own record.
+  const body = item.hasOfflineMedia ? { ...item, media: null } : item;
+  return { payload: await encryptOfflineQueuePayload(body, key, queueEntryContext(userId, item.queueId)) };
+}
+
+/** Legacy snapshots are read once and split atomically. Never overwrite an entry
+ * another tab migrated, changed, or already delivered. */
+async function migrateOfflineQueue(userId, db, generation) {
+  const snapshotKey = `queue:${userContext(userId)}`;
+  const legacyRecord = await requestResult(db.transaction(OFFLINE_QUEUE_STORE_NAME).objectStore(OFFLINE_QUEUE_STORE_NAME).get(snapshotKey));
+  let plaintext = null;
+  try { plaintext = globalThis.localStorage?.getItem(LEGACY_QUEUE_STORAGE_KEY); } catch { /* not available */ }
+  if (!legacyRecord && !plaintext) return;
   const key = await getLocalCryptoKey();
-  const record = await encryptOfflineQueuePayload(Array.isArray(queue) ? queue : [], key, context);
+  // Preserve the encrypted snapshot if decrypting fails. A failed migration
+  // must never turn a user's still-pending messages into an empty queue.
+  const fromSnapshot = legacyRecord ? await decryptOfflineQueuePayload(legacyRecord, key, snapshotKey) : [];
+  let fromPlaintext = [];
+  if (plaintext) {
+    try { fromPlaintext = JSON.parse(plaintext); } catch { /* obsolete malformed data */ }
+  }
+  const legacyEntries = [...(Array.isArray(fromPlaintext) ? fromPlaintext : []), ...(Array.isArray(fromSnapshot) ? fromSnapshot : [])];
+  const items = [...new Map(legacyEntries.filter((item) => isOwnedQueueEntry(item, userId)).map((item) => [item.queueId, item])).values()];
+  const encrypted = await Promise.all(items.map((item) => encryptQueueEntry(userId, item, key)));
   assertDatabaseGeneration(generation);
-  await putStoreValue(OFFLINE_QUEUE_STORE_NAME, context, record);
+  const transaction = db.transaction(OFFLINE_QUEUE_STORE_NAME, 'readwrite');
+  const complete = transactionComplete(transaction);
+  const store = transaction.objectStore(OFFLINE_QUEUE_STORE_NAME);
+  const anchorKey = [...queueEntryPrefix(userId), 'legacy-migration'];
+  const current = await requestResult(store.get(snapshotKey));
+  const migrated = await requestResult(store.get(anchorKey));
+  const ownsSnapshot = Boolean(legacyRecord && current?.ciphertext === legacyRecord.ciphertext && current?.iv === legacyRecord.iv);
+  if (!migrated && (ownsSnapshot || (!legacyRecord && !current))) {
+    for (let index = 0; index < items.length; index += 1) {
+      const entryKey = queueEntryKey(userId, items[index].queueId);
+      if (!(await requestResult(store.get(entryKey)))) store.put(encrypted[index], entryKey);
+    }
+    store.put({ migrated: true }, anchorKey);
+  }
+  if (ownsSnapshot) store.delete(snapshotKey);
+  await complete;
+  try {
+    if (plaintext && globalThis.localStorage?.getItem(LEGACY_QUEUE_STORAGE_KEY) === plaintext) {
+      const remaining = Array.isArray(fromPlaintext) ? fromPlaintext.filter((item) => item?.senderId && item.senderId !== userId) : [];
+      if (remaining.length) globalThis.localStorage.setItem(LEGACY_QUEUE_STORAGE_KEY, JSON.stringify(remaining));
+      else globalThis.localStorage.removeItem(LEGACY_QUEUE_STORAGE_KEY);
+    }
+  } catch { /* only the post-commit legacy cleanup failed */ }
 }
 
 export async function loadEncryptedOfflineQueue(userId) {
-  const context = `queue:${userContext(userId)}`;
-  const record = await getStoreValue(OFFLINE_QUEUE_STORE_NAME, context);
-  if (record) {
-    try {
-      const queue = await decryptOfflineQueuePayload(record, await getLocalCryptoKey(), context);
-      return Array.isArray(queue) ? queue : [];
-    } catch (error) {
-      console.error('Encrypted offline queue cannot be decrypted:', error);
-      return [];
-    }
-  }
+  if (!userId) return [];
+  const generation = databaseGeneration;
+  const db = await initOfflineDB();
+  assertDatabaseGeneration(generation);
+  await migrateOfflineQueue(userId, db, generation);
+  assertDatabaseGeneration(generation);
+  const store = db.transaction(OFFLINE_QUEUE_STORE_NAME).objectStore(OFFLINE_QUEUE_STORE_NAME);
+  const range = IDBKeyRange.bound(queueEntryPrefix(userId), [...queueEntryPrefix(userId), []], false, true);
+  const [keys, records] = await Promise.all([requestResult(store.getAllKeys(range)), requestResult(store.getAll(range))]);
+  if (!records.some((record) => record?.payload)) return [];
+  const key = await getLocalCryptoKey();
+  const result = await Promise.all(records.map(async (record, index) => {
+    if (!record?.payload) return null;
+    const queueId = keys[index][2];
+    const item = await decryptOfflineQueuePayload(record.payload, key, queueEntryContext(userId, queueId));
+    if (!isOwnedQueueEntry(item, userId) || item.queueId !== queueId) throw new Error('Некорректная запись очереди сообщений.');
+    return item;
+  }));
+  assertDatabaseGeneration(generation);
+  return result.filter(Boolean).sort((a, b) => (a.queuedAt || 0) - (b.queuedAt || 0) || a.queueId.localeCompare(b.queueId));
+}
 
-  // One-time migration from versions that persisted queue plaintext.
-  try {
-    const legacy = JSON.parse(localStorage.getItem(LEGACY_QUEUE_STORAGE_KEY) || '[]');
-    localStorage.removeItem(LEGACY_QUEUE_STORAGE_KEY);
-    if (Array.isArray(legacy) && legacy.length) {
-      await saveEncryptedOfflineQueue(userId, legacy);
-      return legacy;
-    }
-  } catch {
-    localStorage.removeItem(LEGACY_QUEUE_STORAGE_KEY);
+export async function getOfflineQueueEntry(userId, queueId) {
+  if (!userId || !queueId) return null;
+  const generation = databaseGeneration;
+  const record = await getStoreValue(OFFLINE_QUEUE_STORE_NAME, queueEntryKey(userId, queueId));
+  if (!record?.payload) return null;
+  const item = await decryptOfflineQueuePayload(record.payload, await getLocalCryptoKey(), queueEntryContext(userId, queueId));
+  assertDatabaseGeneration(generation);
+  if (!isOwnedQueueEntry(item, userId) || item.queueId !== queueId) throw new Error('Некорректная запись очереди сообщений.');
+  return item;
+}
+
+/** Add a durable item, or update an existing item without reviving a removed one.
+ * The encrypted item and its cached status are committed together. */
+export async function putOfflineQueueEntry(userId, item, message, { update = false } = {}) {
+  if (!userId || !isOwnedQueueEntry(item, userId)) throw new Error('Неверный владелец сообщения в очереди.');
+  const generation = databaseGeneration;
+  const record = await encryptQueueEntry(userId, item, await getLocalCryptoKey());
+  const db = await initOfflineDB();
+  assertDatabaseGeneration(generation);
+  const tx = db.transaction([OFFLINE_QUEUE_STORE_NAME, MESSAGES_CACHE_V2_STORE_NAME], 'readwrite');
+  const complete = transactionComplete(tx);
+  const queueStore = tx.objectStore(OFFLINE_QUEUE_STORE_NAME);
+  const key = queueEntryKey(userId, item.queueId);
+  const existing = await requestResult(queueStore.get(key));
+  if (update && !existing) {
+    await complete;
+    return false;
   }
-  return [];
+  queueStore.put(record, key);
+  const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
+  const cached = await requestResult(cache.get(item.optimisticId));
+  const owned = cached?.userId === userContext(userId) && cached.chatId === item.chatId;
+  const awaitingConfirmation = !owned || cached.isPending || cached.isOptimistic || cached.isFailed;
+  if (message && awaitingConfirmation) {
+    cache.put(normalizeCachedMessage({ ...message, media: item.hasOfflineMedia ? null : message.media }, item.chatId, userId));
+  } else if (owned && awaitingConfirmation) {
+    cache.put({ ...cached, isFailed: Boolean(item.isFailed), isPending: !item.isFailed, isOptimistic: true });
+  }
+  await complete;
+  return true;
+}
+
+export async function readCachedOutboxConfirmation(userId, item) {
+  if (!isOwnedQueueEntry(item, userId)) return null;
+  const cached = await getStoreValue(MESSAGES_CACHE_V2_STORE_NAME, item.optimisticId);
+  return cached?.userId === userContext(userId) && cached.chatId === item.chatId
+    && !cached.isPending && !cached.isOptimistic && !cached.isFailed
+    ? denormalizeCachedMessage(cached) : null;
+}
+
+/** Commit removal, including the optimistic cache and attachment, in one transaction. */
+export async function settleOfflineQueueEntry(userId, item, confirmed = null) {
+  if (!userId || !isOwnedQueueEntry(item, userId)) throw new Error('Неверный владелец сообщения в очереди.');
+  const generation = databaseGeneration;
+  const db = await initOfflineDB();
+  assertDatabaseGeneration(generation);
+  const tx = db.transaction([OFFLINE_QUEUE_STORE_NAME, MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME, ATTACHMENT_STORE_NAME], 'readwrite');
+  const complete = transactionComplete(tx);
+  const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
+  const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
+  const legacyKey = `chat-messages:${userContext(userId)}:${item.chatId}`;
+  const [cached, oldMessages] = await Promise.all([
+    requestResult(cache.get(item.optimisticId)), requestResult(legacy.get(legacyKey))
+  ]);
+  tx.objectStore(OFFLINE_QUEUE_STORE_NAME).delete(queueEntryKey(userId, item.queueId));
+  tx.objectStore(ATTACHMENT_STORE_NAME).delete(item.optimisticId);
+  if (cached?.userId === userContext(userId) && (cached.isOptimistic || cached.isPending || cached.isFailed)) {
+    cache.delete(item.optimisticId);
+  }
+  if (confirmed) cache.put(normalizeCachedMessage(confirmed, item.chatId, userId));
+  if (Array.isArray(oldMessages)) {
+    legacy.put(oldMessages.filter((message) => message.id !== item.optimisticId
+      || (!message.isPending && !message.isOptimistic && !message.isFailed)), legacyKey);
+  }
+  await complete;
 }
 
 export async function saveOfflineAttachment(optimisticId, blob, userId = 'anonymous') {
@@ -399,6 +523,7 @@ export function normalizeCachedMessage(m, chatId, userId) {
     mediaPath: m.mediaPath || m.media_path || null,
     replyTo: m.replyTo || m.reply_to || null,
     read: Boolean(m.read),
+    ...(typeof m.readForViewer === 'boolean' ? { readForViewer: m.readForViewer } : {}),
     reads: Array.isArray(m.reads) ? m.reads : [],
     reactions: Array.isArray(m.reactions) ? m.reactions : [],
     timestampIso: validTs.toISOString(),

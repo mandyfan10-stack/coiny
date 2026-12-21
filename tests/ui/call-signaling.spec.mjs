@@ -108,6 +108,21 @@ test('a lost call acceptance is retried until the inviting application confirms 
   expect(await page.evaluate(() => window.__callSignalingTest.sent.filter(item => item.event === 'call-accepted').length)).toBe(2);
 });
 
+test('an invitee device’s stale timeout cannot end a personal call already accepted on another device', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => window.__callSignalingTest.start());
+  await expect(page.getByTestId('B')).toHaveText('incoming');
+  await page.evaluate(() => window.__callSignalingTest.accept());
+  await expect(page.getByTestId('A')).toHaveText('connected');
+  await page.evaluate(async () => {
+    const control = window.__callSignalingTest;
+    const callId = control.A.state.callId;
+    await control.inject('call-rejected', { senderId: 'B', callerId: 'A', callId, reason: 'timeout' }, 'A');
+    await control.inject('call-rejected', { senderId: 'B', callId }, 'A'); // Older client.
+  });
+  await expect(page.getByTestId('A')).toHaveText('connected');
+});
+
 test('a lost acceptance receipt is recovered by idempotent acceptance delivery', async ({ page }) => {
   await open(page);
   await page.evaluate(() => { window.__callSignalingTest.dropEvents['call-accepted-received'] = 1; window.__callSignalingTest.start(); });

@@ -26,6 +26,11 @@ import AppUpdateModal from '../../src/components/AppUpdateModal';
 const noop = () => {};
 const surface = new URLSearchParams(location.search).get('surface');
 const requests = [];
+const memberResponses = [];
+const addMember = (chatId, username) => new Promise(resolve => {
+  memberResponses.push(resolve);
+  requests.push({ kind: 'addMember', chatId, username });
+});
 const action = (kind, fields) => { requests.push({ kind, fields }); return Promise.resolve({ error: null, success: true }); };
 const self = { id: 'preview-self', name: 'Михаил', username: 'mikhail', avatar: 'Михаил', bio: '', theme: 'telegram-blue', wallpaper: 'classic', notifications: true };
 const anna = { id: 'preview-anna', name: 'Анна', display_name: 'Анна', avatar: 'Анна', username: 'anna' };
@@ -83,7 +88,7 @@ function Harness() {
     loadActiveChatMessages: noop, loadOlderMessages: noop, sendTypingStatus: noop,
     viewStory: setActiveStoryId, deleteStory: () => setActiveStoryId(null),
     createChat: async (name, type) => { requests.push({ kind: 'createChat', name, type }); return { id: 'created' }; }, importStickerPack: noop,
-    deleteChat: noop, clearChatMessages: noop, updateChatAvatar: noop, updateChatSettings: noop, addMemberToChat: noop, toggleMemberRole: noop, openUserProfile: noop,
+    deleteChat: noop, clearChatMessages: noop, updateChatAvatar: noop, updateChatSettings: noop, addMemberToChat: addMember, toggleMemberRole: noop, openUserProfile: noop,
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
     openSavedMessages: () => ui.setActiveChatId('saved'),
     sendMessage: (text, replyTo, media) => updateMessages(activeChat.id, previous => [...previous, message('sent-' + previous.length, text, self, 23, { replyTo, media })]),
@@ -96,7 +101,7 @@ function Harness() {
     acceptCall: () => startCall(), toggleCallMute: () => setCallState(previous => ({ ...previous, muted: !previous.muted })),
     retryCallConnection: noop, toggleCallVideo: noop, toggleCallScreenShare: noop, toggleVoiceEnhancement: noop,
     groupCallParticipants: [], clearMediaError: noop, voiceEnhancementEnabled: false };
-  window.__interfaceTest = { select: ui.setActiveChatId, setTheme: ui.setTheme, setDark: ui.setIsDarkMode, setChats, setUser: setCurrentUser,
+  window.__interfaceTest = { select: ui.setActiveChatId, setTheme: ui.setTheme, setDark: ui.setIsDarkMode, setChats, setUser: setCurrentUser, respondToMemberRequest: result => memberResponses.shift()?.(result),
     openSettings: ui.openSettings, openInfo: () => ui.setIsInfoOpen(true), startCall, setCallState, openStory: () => setActiveStoryId('anna-story'), requests };
   React.useEffect(() => {
     if (!new URLSearchParams(location.search).has('list')) setActiveChatId('design');

@@ -32,6 +32,15 @@ test('personal chats always allow posting and media', () => {
   assert.deepEqual(getChatPermissions({ type: 'personal', createdBy: 'other' }, 'me'), { isOwner: false, canPost: true, canSendMedia: true });
 });
 
+test('assigned administrators have posting and attachment privileges without becoming owners', () => {
+  for (const type of ['group', 'channel']) {
+    const chat = { type, createdBy: 'owner', settings: { only_admins_can_post: true, allow_media: false },
+      members: [{ id: 'moderator', role: 'admin' }, { id: 'reader', role: 'member' }] };
+    assert.deepEqual(getChatPermissions(chat, 'moderator'), { isOwner: false, canPost: true, canSendMedia: true });
+    assert.deepEqual(getChatPermissions(chat, 'reader'), { isOwner: false, canPost: false, canSendMedia: false });
+  }
+});
+
 test('group posting honours only_admins_can_post for non-owners', () => {
   const restricted = { type: 'group', createdBy: 'admin', settings: { only_admins_can_post: true } };
   assert.equal(getChatPermissions(restricted, 'member').canPost, false);

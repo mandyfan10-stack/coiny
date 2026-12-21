@@ -25,6 +25,8 @@ export interface CallState {
   callerInfo: CallerInfo | null;
   otherUserId: ProfileId | null;
   webrtcState: WebRtcState;
+  /** Retry must recreate an initial subscription; there is no working transport yet. */
+  transportSetupFailed?: boolean;
   isRemoteScreenSharing?: boolean;
   isLocalSpeaking?: boolean;
   isRemoteSpeaking?: boolean;

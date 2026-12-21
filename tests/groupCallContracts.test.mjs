@@ -50,7 +50,7 @@ test('call metadata is resolved from the call chat instead of the open chat', ()
 });
 
 test('endCallLocally only idles when status is still ended (C1)', () => {
-  assert.match(callProvider, /prev\.status === 'ended'\s*\?\s*\{\s*\.\.\.IDLE_CALL_STATE\s*\}/);
+  assert.match(callProvider, /prev === ended\s*\?\s*\{\s*\.\.\.IDLE_CALL_STATE\s*\}/);
   assert.match(callProvider, /const teardownMedia = useCallback/);
 });
 
@@ -108,7 +108,7 @@ test('ICE failure exposes retry path and clearer copy (C7)', () => {
 test('ring timeout auto-ends unanswered calls (C8)', () => {
   assert.match(callProvider, /CALL_RING_TIMEOUT_MS/);
   assert.match(callProvider, /60_000|60000/);
-  assert.match(callProvider, /callState\.status !== 'calling' && callState\.status !== 'incoming'/);
+  assert.match(callProvider, /status !== 'calling' && status !== 'incoming'/);
 });
 
 test('compact call overlay and unmirrored screen preview (V1/V2)', () => {
@@ -121,7 +121,7 @@ test('compact call overlay and unmirrored screen preview (V1/V2)', () => {
 });
 
 test('media lifetime depends on call identity and uses current crypto callbacks', () => {
-  assert.match(callTransport, /\[status, callId, userId, teardownMedia, endCallLocally\]/);
+  assert.match(callTransport, /\[status, callId, transportAttempt, userId, teardownMedia, endCallLocally\]/);
   assert.match(callTransport, /latest.current.encryptEvent\(\.\.\.args\)/);
   assert.match(callTransport, /latest.current.decryptEvent\(\.\.\.args\)/);
   assert.doesNotMatch(callTransport, /console\.(log|warn|error)/);

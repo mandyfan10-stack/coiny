@@ -11,6 +11,7 @@ export default function ChatSearchBar({
   currentMatchIndex,
   onPrevMatch,
   onNextMatch,
+  partialHistory = false,
   onClose
 }) {
   const inputRef = useRef(null);
@@ -42,7 +43,7 @@ export default function ChatSearchBar({
   let counterText = '';
   if (isQueryEntered) {
     if (totalMatches === 0) {
-      counterText = 'Нет результатов';
+      counterText = partialHistory ? 'Нет в загруженных сообщениях' : 'Нет результатов';
     } else {
       counterText = `${currentMatchIndex + 1} из ${totalMatches}`;
     }
@@ -85,6 +86,7 @@ export default function ChatSearchBar({
         <span
           className={`chat-search-counter ${totalMatches === 0 ? 'no-results' : ''}`}
           aria-live="polite"
+          title={partialHistory ? 'Поиск по загруженной части истории' : undefined}
           data-testid="chat-search-counter"
         >
           {counterText}

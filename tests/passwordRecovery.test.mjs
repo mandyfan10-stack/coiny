@@ -26,6 +26,8 @@ test('recovery redirect preserves deployment paths and supports native apps via 
   assert.equal(getPasswordRecoveryRedirectUrl('https://example.org/coiny/?invite=someone#chat'), 'https://example.org/coiny/?auth=recovery');
   assert.equal(getPasswordRecoveryRedirectUrl('http://localhost:1234/index.html'), 'http://localhost:1234/index.html?auth=recovery');
   assert.equal(getPasswordRecoveryRedirectUrl('file:///opt/Coiny/index.html'), 'https://mandyfan10-stack.github.io/coiny/?auth=recovery');
+  assert.equal(getPasswordRecoveryRedirectUrl('https://localhost/?invite=user#chat'), 'https://mandyfan10-stack.github.io/coiny/?auth=recovery');
+  assert.equal(getPasswordRecoveryRedirectUrl('https://localhost:5173/'), 'https://localhost:5173/?auth=recovery');
   assert.equal(getPasswordRecoveryRedirectUrl('capacitor://localhost/'), 'https://mandyfan10-stack.github.io/coiny/?auth=recovery');
 });
 test('implicit recovery removes tokens synchronously and checks user before allowing update', async () => {

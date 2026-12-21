@@ -20,6 +20,24 @@ Reference: [qa-security-report-2026-07-23.md](./qa-security-report-2026-07-23.md
 
 ---
 
+## Media cleanup opt-in
+
+The daily orphan-media job defaults to a diagnostic run and sends no request
+until this project's own Vault values are set: `coingram_media_cleanup_url`
+(exact project Edge Function URL), `coingram_anon_key`, and
+`coingram_media_cleanup_secret` (matching the verifier on that project).
+Review a dry run before setting Vault `coingram_media_cleanup_apply` to
+`true` and the Edge Function environment variable
+`COINY_MEDIA_CLEANUP_ENABLE_APPLY=true` on an authorized deployment.
+Neither switch should be set in disposable or shared test environments.
+Previously configured scheduled deletion must be opted in again.
+An authorized request with an empty body or `{"dryRun":true}` only reports
+candidates; deletion requires `{"apply":true}` and the environment switch.
+A `503` with `scan_limit` means a complete reference check could not be made
+and no files were removed. Monitor it in job responses. Do not raise the
+scan limit blindly: a safe bounded or indexed approach for legacy references
+and opaque encrypted records is still needed.
+
 ## Auth identity model
 
 - New users: `{username}@coiny.users.local`  

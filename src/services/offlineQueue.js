@@ -4,8 +4,7 @@ import {
   createOfflineQueueItem
 } from './offlineQueueCore.js';
 import {
-  loadEncryptedOfflineQueue,
-  saveEncryptedOfflineQueue
+  loadEncryptedOfflineQueue
 } from '../utils/indexedDbHelper.js';
 import { requiresPersonalE2EE } from '../utils/savedMessages.ts';
 import { extensionForMedia as defaultExtensionForMedia } from '../utils/mediaValidation.ts';
@@ -17,7 +16,6 @@ export {
 };
 
 export const loadOfflineQueue = loadEncryptedOfflineQueue;
-export const saveOfflineQueue = saveEncryptedOfflineQueue;
 
 /** @param {any} error storage error */
 function isAlreadyUploaded(error) {

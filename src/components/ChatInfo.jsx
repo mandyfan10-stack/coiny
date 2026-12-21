@@ -35,6 +35,7 @@ import { DecryptedVoicePlayer } from './chat/mediaPlayers';
 import { buildInviteLink } from '../utils/inviteLink';
 import { copyTextToClipboard } from '../utils/mobileActionSheetUtils';
 import { getMediaKindFromUrl } from '../utils/mediaKindFromUrl';
+import { getPrivateMediaReference } from '../utils/storageMedia';
 import { dataService } from '../services/dataLayer';
 
 import './ChatInfo.css';
@@ -105,6 +106,19 @@ function MediaGridItem({ item, index, chatId, onOpenPreview }) {
   );
 }
 
+function LegacyAttachmentDownload({ doc, chatId }) {
+  const [requested, setRequested] = useState(false);
+  const supported = Boolean(getPrivateMediaReference(doc.media));
+  const { url, loading, error } = useResolvedMedia(requested && supported ? doc.media : null, chatId, 'application/octet-stream');
+  // Download only a blob fetched through the signed-in attachment path. Legacy
+  // free-form URLs must not become executable links at this call site.
+  if (!supported) return null;
+  if (loading) return <small role="status">Загрузка…</small>;
+  if (error) return <small role="status">Вложение недоступно</small>;
+  if (url?.startsWith('blob:')) return <a href={url} download={doc.name}>Скачать</a>;
+  return <button type="button" onClick={() => setRequested(true)}>Подготовить скачивание</button>;
+}
+
 export default function ChatInfo() {
   const {
     activeChat,
@@ -120,6 +134,9 @@ export default function ChatInfo() {
     addMemberToChat,
     toggleMemberRole,
     loadOlderMessages,
+    messagePagination,
+    setChatNotifications,
+    setChats,
     openUserProfile
   } = useChat();
 
@@ -131,52 +148,47 @@ export default function ChatInfo() {
   const [shareInviteLink, setShareInviteLink] = useState('');
   const [shareInviteError, setShareInviteError] = useState('');
   const [copiedUsername, setCopiedUsername] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [preferenceRequest, setPreferenceRequest] = useState(null);
+  const preferenceRequestRef = useRef(null);
+  const [historyRequest, setHistoryRequest] = useState(null);
+  const historyRequestRef = useRef(null);
+  const [moderationRequest, setModerationRequest] = useState(null);
+  const moderationRequestRef = useRef(null);
+  const scopeKey = `${currentUser?.id ?? ''}:${activeChat?.id ?? ''}:${isInfoOpen}`;
+  const panelScope = useRef({ key: scopeKey });
+  if (panelScope.current.key !== scopeKey) panelScope.current = { key: scopeKey };
+  const isMuted = activeChat?.notifications === false;
+  const preferenceState = preferenceRequest?.scope === panelScope.current ? preferenceRequest : null;
+  const historyState = historyRequest?.scope === panelScope.current ? historyRequest : null;
+  const moderationState = moderationRequest?.scope === panelScope.current ? moderationRequest : null;
+  const isLive = dataService.isLive();
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
-  const [isAddingMemberOpen, setIsAddingMemberOpen] = useState(false);
-  const [newMemberUsername, setNewMemberUsername] = useState('');
-  const [addingMember, setAddingMember] = useState(false);
-  const [addMemberError, setAddMemberError] = useState('');
+  const [memberForm, setMemberForm] = useState(null);
+  const memberFormRequestRef = useRef(null);
+  const currentMemberForm = memberForm?.scope === panelScope.current ? memberForm : null;
 
   const isOwner =
     activeChat &&
     currentUser &&
     (activeChat.createdBy === currentUser.id ||
-      activeChat.createdBy === 'current' ||
-      (!activeChat.createdBy && activeChat.type === 'group'));
-  const canCreateInvite = Boolean(isOwner || activeChat?.members?.some(
-    member => member.id === currentUser?.id && member.role === 'admin'
-  ));
+      activeChat.createdBy === 'current');
+  const canCreateInvite = Boolean(isOwner || (currentUser?.id && activeChat?.members?.some(
+    member => member.id === currentUser.id && member.role === 'admin'
+  )));
+  const isGroupOrChannel = activeChat?.type === 'group' || activeChat?.type === 'channel';
+  const canAddMembers = Boolean(isInfoOpen && currentUser?.id && activeChat?.id && isGroupOrChannel
+    && (canCreateInvite || activeChat.settings?.allow_add_members !== false));
   const inviteChatId = activeChat?.id;
   const inviteChatType = activeChat?.type;
   const inviteChatUsername = activeChat?.username;
 
   useEffect(() => {
-    let cancelled = false;
     setShareInviteLink('');
     setShareInviteError('');
-    if (!isInfoOpen || !inviteChatId || !['group', 'channel'].includes(inviteChatType)) {
-      return undefined;
-    }
-    if (inviteChatUsername) {
-      setShareInviteLink(buildInviteLink(inviteChatUsername));
-      return undefined;
-    }
-    if (!dataService.isLive()) {
-      setShareInviteLink(buildInviteLink(inviteChatId));
-      return undefined;
-    }
-    if (!canCreateInvite) return undefined;
-    dataService.createChatInvite(inviteChatId)
-      .then((token) => {
-        if (!cancelled && token) setShareInviteLink(buildInviteLink(token));
-      })
-      .catch((error) => {
-        console.error('Failed to create invite link:', error);
-        if (!cancelled) setShareInviteError('Не удалось создать ссылку. Откройте информацию о чате повторно.');
-      });
-    return () => { cancelled = true; };
-  }, [isInfoOpen, inviteChatId, inviteChatType, inviteChatUsername, canCreateInvite]);
+    if (!isInfoOpen || !inviteChatId || !['group', 'channel'].includes(inviteChatType)) return;
+    if (inviteChatUsername) setShareInviteLink(buildInviteLink(inviteChatUsername));
+    else if (!isLive) setShareInviteLink(buildInviteLink(inviteChatId));
+  }, [isInfoOpen, inviteChatId, inviteChatType, inviteChatUsername, isLive]);
   const [activeActionMemberId, setActiveActionMemberId] = useState(null);
   const [openedPreview, setOpenedPreview] = useState(null);
 
@@ -190,25 +202,92 @@ export default function ChatInfo() {
     }
   }, [isInfoOpen, activeChat?.id]);
 
-  // When ChatInfo is open, progressively load older messages in the background to discover all media
-  useEffect(() => {
-    if (!isInfoOpen || !activeChat?.id || !loadOlderMessages) return;
-    let isCancelled = false;
+  const handleLoadMoreHistory = async () => {
+    const scope = panelScope.current;
+    if (!loadOlderMessages || historyRequestRef.current?.scope === scope) return;
+    const request = { scope };
+    historyRequestRef.current = request;
+    setHistoryRequest({ scope, pending: true });
+    try {
+      const loaded = await loadOlderMessages(activeChat.id);
+      if (panelScope.current === scope) setHistoryRequest({ scope, empty: !loaded });
+    } catch {
+      if (panelScope.current === scope) setHistoryRequest({ scope, empty: true });
+    } finally {
+      if (historyRequestRef.current === request) historyRequestRef.current = null;
+    }
+  };
 
-    const fetchAllHistory = async () => {
-      let loaded = 1;
-      for (let i = 0; i < 5 && loaded > 0 && !isCancelled; i++) {
-        loaded = await loadOlderMessages(activeChat.id);
-        if (loaded === 0) break;
+  const handleToggleNotifications = async () => {
+    const scope = panelScope.current;
+    if (!setChatNotifications || preferenceRequestRef.current?.scope === scope) return;
+    const request = { scope };
+    preferenceRequestRef.current = request;
+    setPreferenceRequest({ scope, pending: true });
+    try {
+      const saved = await setChatNotifications(activeChat.id, isMuted);
+      if (!saved) throw new Error('Не удалось сохранить настройку уведомлений.');
+      if (panelScope.current === scope) setPreferenceRequest(null);
+    } catch (error) {
+      if (panelScope.current === scope) setPreferenceRequest({ scope, error: error.message });
+    } finally {
+      if (preferenceRequestRef.current === request) preferenceRequestRef.current = null;
+    }
+  };
+
+  const runModeration = async (action, onSuccess) => {
+    const scope = panelScope.current;
+    if (moderationRequestRef.current?.scope === scope) return;
+    const request = { scope };
+    moderationRequestRef.current = request;
+    setModerationRequest({ scope, pending: true });
+    try {
+      const result = await action();
+      if (panelScope.current === scope) {
+        onSuccess?.(result);
+        setModerationRequest(null);
       }
-    };
+    } catch (error) {
+      if (panelScope.current === scope) setModerationRequest({ scope, error: 'Не удалось сохранить изменение.' });
+      console.error('Chat moderation failed:', error);
+    } finally {
+      if (moderationRequestRef.current === request) moderationRequestRef.current = null;
+    }
+  };
 
-    fetchAllHistory().catch(() => {});
+  const handleCreateInvite = () => {
+    setShareInviteError('');
+    return runModeration(() => dataService.createChatInvite(activeChat.id), token => {
+      if (token) setShareInviteLink(buildInviteLink(token));
+    });
+  };
 
-    return () => {
-      isCancelled = true;
-    };
-  }, [isInfoOpen, activeChat?.id, loadOlderMessages]);
+  const handleRotateInvite = () => {
+    if (!window.confirm('Создать новую ссылку и отозвать старые ссылки с кодом?')) return;
+    setShareInviteError('');
+    return runModeration(() => dataService.rotateChatInvite(activeChat.id), token => {
+      setShareInviteLink(token ? buildInviteLink(token) : '');
+    });
+  };
+
+  const handleRevokeInvites = () => {
+    if (!window.confirm('Отозвать все ранее созданные ссылки с кодом?')) return;
+    return runModeration(() => dataService.revokeChatInvites(activeChat.id), () => {
+      setShareInviteLink(activeChat.username ? buildInviteLink(activeChat.username) : '');
+      setShareInviteError('Ссылки с кодом отозваны.');
+    });
+  };
+
+  const handleRemoveMember = member => {
+    if (!window.confirm(`Удалить участника ${member.name} из чата? Действующее приглашение позволит ему вернуться.`)) return;
+    const chatId = activeChat.id;
+    setActiveActionMemberId(null);
+    return runModeration(() => dataService.removeChatMember(chatId, member.id), () => {
+      setChats?.(chats => chats.map(chat => chat.id === chatId
+        ? { ...chat, members: chat.members?.filter(item => item.id !== member.id) }
+        : chat));
+    });
+  };
 
   const handleAvatarChange = async (e) => {
     const file = e.target.files?.[0];
@@ -245,23 +324,26 @@ export default function ChatInfo() {
 
   const handleAddMemberSubmit = async (e) => {
     e.preventDefault();
-    if (!newMemberUsername.trim()) return;
+    const scope = currentMemberForm?.scope;
+    if (!canAddMembers || !scope || panelScope.current !== scope || memberFormRequestRef.current?.scope === scope) return;
 
-    setAddingMember(true);
-    setAddMemberError('');
+    const targetUsername = currentMemberForm.username.trim().replace(/^@/, '').trim();
+    if (!targetUsername) return;
 
-    const targetUsername = newMemberUsername.startsWith('@')
-      ? newMemberUsername.substring(1)
-      : newMemberUsername;
-
-    const res = await addMemberToChat(activeChat.id, targetUsername);
-    setAddingMember(false);
-
-    if (res.error) {
-      setAddMemberError(res.error);
-    } else {
-      setNewMemberUsername('');
-      setIsAddingMemberOpen(false);
+    const request = { scope };
+    memberFormRequestRef.current = request;
+    setMemberForm(form => form?.scope === scope ? { ...form, pending: true, error: '' } : form);
+    const isCurrent = () => panelScope.current === scope && memberFormRequestRef.current === request;
+    try {
+      const result = await addMemberToChat(activeChat.id, targetUsername);
+      if (!result?.success) throw new Error(result?.error || 'Не удалось добавить участника.');
+      if (isCurrent()) setMemberForm(form => form?.scope === scope ? null : form);
+    } catch (error) {
+      if (isCurrent()) setMemberForm(form => form?.scope === scope
+        ? { ...form, pending: false, error: error.message || 'Не удалось добавить участника.' }
+        : form);
+    } finally {
+      if (memberFormRequestRef.current === request) memberFormRequestRef.current = null;
     }
   };
 
@@ -304,6 +386,7 @@ export default function ChatInfo() {
             const match = m.text?.match(/\((\d+):(\d+)\)/);
             const voiceDuration = match ? parseInt(match[1], 10) * 60 + parseInt(match[2], 10) : 0;
             dFiles.push({
+              id: m.id,
               name: m.text || 'Голосовое сообщение',
               media: m.media,
               isVoice: true,
@@ -314,6 +397,7 @@ export default function ChatInfo() {
           } else {
             const filename = m.media.split('/').pop().split('_').slice(1).join('_') || m.text || 'Вложенный файл';
             dFiles.push({
+              id: m.id,
               name: filename,
               media: m.media,
               size: 'Вложение',
@@ -390,7 +474,6 @@ export default function ChatInfo() {
 
   if (!activeChat) return null;
 
-  const isGroupOrChannel = activeChat.type === 'group' || activeChat.type === 'channel';
   const statusText = getChatStatus(activeChat);
   const isOnlineStatus = statusText.toLowerCase().includes('в сети');
 
@@ -469,14 +552,16 @@ export default function ChatInfo() {
                 <button
                   type="button"
                   className="quick-action-item"
-                  title={isMuted ? 'Включить уведомления' : 'Выключить звук'}
-                  onClick={() => setIsMuted((prev) => !prev)}
+                  title={isMuted ? 'Включить уведомления' : 'Выключить уведомления'}
+                  aria-pressed={!isMuted}
+                  disabled={Boolean(preferenceState?.pending) || !setChatNotifications}
+                  onClick={handleToggleNotifications}
                 >
                   <div className="quick-action-icon-circle">
                     {isMuted ? <BellOff size={18} /> : <Bell size={18} />}
                   </div>
                   <span className="quick-action-label">
-                    {isMuted ? 'Без звука' : 'Звук'}
+                    {preferenceState?.pending ? 'Сохраняю…' : isMuted ? 'Без звука' : 'Звук'}
                   </span>
                 </button>
 
@@ -496,6 +581,7 @@ export default function ChatInfo() {
                 </button>
               </div>
             )}
+            {preferenceState?.error && <p className="info-status-hero" role="alert">{preferenceState.error}</p>}
           </div>
 
           {/* Metadata Cards */}
@@ -528,13 +614,14 @@ export default function ChatInfo() {
               </div>
             )}
 
+            {moderationState?.error && <p role="alert">{moderationState.error}</p>}
             {/* Invite Link for Group / Channel */}
             {isGroupOrChannel && (
               <div className="info-item-row">
                 <div className="info-item-content">
                   <span className="info-item-value" style={{ wordBreak: 'break-all', fontSize: '13px' }}>
-                    {shareInviteLink || shareInviteError || (canCreateInvite || activeChat.username || !dataService.isLive()
-                      ? 'Создание защищённой ссылки…'
+                    {shareInviteError || shareInviteLink || (canCreateInvite || activeChat.username || !isLive
+                      ? 'Создайте ссылку с кодом'
                       : 'Запросите ссылку у администратора чата')}
                   </span>
                   <span className="info-item-label">Ссылка-приглашение</span>
@@ -550,6 +637,16 @@ export default function ChatInfo() {
                 </button>
               </div>
             )}
+            {isGroupOrChannel && canCreateInvite && isLive && (
+              <div className="info-invite-actions">
+                {!shareInviteLink && (
+                  <button type="button" disabled={moderationState?.pending} onClick={handleCreateInvite}>Создать ссылку</button>
+                )}
+                {dataService.rotateChatInvite && <button type="button" disabled={moderationState?.pending} onClick={handleRotateInvite}>Обновить ссылку с кодом</button>}
+                {dataService.revokeChatInvites && <button type="button" disabled={moderationState?.pending} onClick={handleRevokeInvites}>Отозвать ссылки с кодом</button>}
+                {activeChat.username && <small>Публичная ссылка по имени не отзывается.</small>}
+              </div>
+            )}
           </div>
 
           {/* Members Section for Group / Channel */}
@@ -560,11 +657,16 @@ export default function ChatInfo() {
                   {activeChat.members?.length || 0}{' '}
                   {activeChat.type === 'channel' ? 'подписчиков' : 'участников'}
                 </h4>
-                {(isOwner || activeChat.settings?.allow_add_members !== false) && (
+                {canAddMembers && (
                   <button
                     type="button"
                     className="info-add-member-trigger"
-                    onClick={() => setIsAddingMemberOpen((prev) => !prev)}
+                    disabled={Boolean(currentMemberForm?.pending)}
+                    aria-expanded={Boolean(currentMemberForm)}
+                    onClick={() => {
+                      const scope = panelScope.current;
+                      setMemberForm(form => form?.scope === scope ? null : { scope, username: '' });
+                    }}
                   >
                     <UserPlus size={14} />
                     <span>Добавить</span>
@@ -573,24 +675,29 @@ export default function ChatInfo() {
               </div>
 
               {/* Add member inline form */}
-              {isAddingMemberOpen && (
+              {canAddMembers && currentMemberForm && (
                 <div className="info-add-member-collapse">
                   <form onSubmit={handleAddMemberSubmit} className="info-add-member-box">
                     <input
                       type="text"
                       placeholder="Введите @username..."
-                      value={newMemberUsername}
-                      onChange={(e) => setNewMemberUsername(e.target.value)}
+                      value={currentMemberForm.username}
+                      disabled={Boolean(currentMemberForm.pending)}
+                      onChange={(e) => {
+                        const { scope } = currentMemberForm;
+                        const username = e.target.value;
+                        setMemberForm(form => form?.scope === scope ? { ...form, username, error: '' } : form);
+                      }}
                       className="info-add-member-input"
                       autoFocus
                     />
-                    <button type="submit" className="info-add-submit-btn" disabled={addingMember}>
-                      {addingMember ? '...' : 'ОК'}
+                    <button type="submit" className="info-add-submit-btn" disabled={Boolean(currentMemberForm.pending)}>
+                      {currentMemberForm.pending ? '...' : 'ОК'}
                     </button>
                   </form>
-                  {addMemberError && (
-                    <span style={{ fontSize: '11px', color: '#ff5959', marginTop: '4px', display: 'block' }}>
-                      {addMemberError}
+                  {currentMemberForm.error && (
+                    <span role="alert" style={{ fontSize: '11px', color: '#ff5959', marginTop: '4px', display: 'block' }}>
+                      {currentMemberForm.error}
                     </span>
                   )}
                 </div>
@@ -634,7 +741,10 @@ export default function ChatInfo() {
                     );
                   }
 
-                  const showMenu = activeActionMemberId === member.id;
+                  const mayChangeRole = isOwner && !isMe;
+                  const mayRemove = isLive && Boolean(dataService.removeChatMember) && !isMemberOwner && !isMe
+                    && (isOwner || (canCreateInvite && member.role !== 'admin'));
+                  const showMenu = (mayChangeRole || mayRemove) && activeActionMemberId === member.id;
 
                   return (
                     <div
@@ -666,7 +776,7 @@ export default function ChatInfo() {
                       </div>
 
                       {/* Admin management menu button */}
-                      {isOwner && !isMe && (
+                      {(mayChangeRole || mayRemove) && (
                         <button
                           type="button"
                           className="info-member-menu-btn"
@@ -685,7 +795,7 @@ export default function ChatInfo() {
                           className="info-member-dropdown"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
+                          {mayChangeRole && <button
                             type="button"
                             className="info-member-dropdown-item"
                             onClick={async () => {
@@ -695,7 +805,14 @@ export default function ChatInfo() {
                           >
                             <Shield size={14} />
                             <span>{member.role === 'admin' ? 'Снять права' : 'Сделать админом'}</span>
-                          </button>
+                          </button>}
+                          {mayRemove && <button
+                            type="button" className="info-member-dropdown-item" disabled={moderationState?.pending}
+                            onClick={() => handleRemoveMember(member)}
+                          >
+                            <Trash2 size={14} />
+                            <span>Удалить участника</span>
+                          </button>}
                         </div>
                       )}
                     </div>
@@ -727,7 +844,7 @@ export default function ChatInfo() {
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                 <FileText size={13} />
-                <span>Файлы</span>
+                <span>Аудио и файлы</span>
               </span>
               {docFiles.length > 0 && (
                 <span className="info-segment-count">{docFiles.length}</span>
@@ -789,7 +906,7 @@ export default function ChatInfo() {
               <div className="info-docs-list">
                 {docFiles.length > 0 ? (
                   docFiles.map((doc, idx) => (
-                    <div key={idx} className={`info-doc-item ${doc.isVoice ? 'is-voice-item' : ''}`}>
+                    <div key={doc.id || idx} className={`info-doc-item ${doc.isVoice ? 'is-voice-item' : ''}`}>
                       {doc.isVoice ? (
                         <div className="info-doc-voice-box" style={{ width: '100%' }}>
                           <DecryptedVoicePlayer
@@ -808,6 +925,7 @@ export default function ChatInfo() {
                           </div>
                           <div className="info-doc-info-text">
                             <span className="info-doc-title">{doc.name}</span>
+                            <LegacyAttachmentDownload doc={doc} chatId={activeChat.id} />
                             <span className="info-doc-subtext">
                               {doc.size} • {doc.date}
                             </span>
@@ -819,7 +937,7 @@ export default function ChatInfo() {
                 ) : (
                   <div className="picker-empty-placeholder" style={{ padding: '20px 0' }}>
                     <p style={{ fontSize: '13px' }}>Нет файлов</p>
-                    <span style={{ fontSize: '11px' }}>Отправленные файлы будут здесь</span>
+                    <span style={{ fontSize: '11px' }}>Здесь появятся голосовые и ранее отправленные вложения</span>
                   </div>
                 )}
               </div>
@@ -889,34 +1007,6 @@ export default function ChatInfo() {
                 </label>
 
                 <label className="settings-row-item">
-                  <span>Разрешить отправку стикеров и GIF</span>
-                  <Switch
-                      checked={activeChat.settings?.allow_stickers_and_gifs !== false}
-                      onChange={(checked) => {
-                        const newSettings = {
-                          ...activeChat.settings,
-                          allow_stickers_and_gifs: checked
-                        };
-                        updateChatSettings(activeChat.id, newSettings);
-                      }}
-                    />
-                </label>
-
-                <label className="settings-row-item">
-                  <span>Разрешить голосовые и видеосообщения</span>
-                  <Switch
-                      checked={activeChat.settings?.allow_voice_and_video_notes !== false}
-                      onChange={(checked) => {
-                        const newSettings = {
-                          ...activeChat.settings,
-                          allow_voice_and_video_notes: checked
-                        };
-                        updateChatSettings(activeChat.id, newSettings);
-                      }}
-                    />
-                </label>
-
-                <label className="settings-row-item">
                   <span>Разрешить добавление участников</span>
                   <Switch
                       checked={activeChat.settings?.allow_add_members !== false}
@@ -933,6 +1023,16 @@ export default function ChatInfo() {
             )}
           </div>
 
+          {activeTab !== 'settings' && loadOlderMessages && messagePagination?.[activeChat.id]?.hasMore === true && (
+            <div className="info-history-controls">
+              <button type="button" onClick={handleLoadMoreHistory}
+                disabled={Boolean(historyState?.pending || messagePagination[activeChat.id]?.loading)}>
+                {historyState?.pending ? 'Загрузка…' : 'Загрузить из старых сообщений'}
+              </button>
+              {historyState?.empty && <small role="status">Более ранние сообщения не загрузились. Можно повторить.</small>}
+            </div>
+          )}
+
           {/* Bottom Danger Action */}
           {(() => {
             const isCreator = activeChat.createdBy === currentUser?.id;
@@ -947,10 +1047,10 @@ export default function ChatInfo() {
               confirmPrompt =
                 'Вы уверены, что хотите полностью очистить историю в Избранном?';
             } else if (isPersonal) {
-              buttonLabel = 'Удалить чат';
+              buttonLabel = 'Скрыть чат';
               buttonIcon = <Trash2 size={16} />;
               confirmPrompt =
-                'Вы уверены, что хотите полностью удалить этот чат и всю историю?';
+                'Чат исчезнет из списка только у вас. Переписка останется, и чат появится снова при новом сообщении или если открыть его вручную.';
             } else if (isCreator) {
               buttonLabel =
                 activeChat.type === 'channel' ? 'Удалить канал' : 'Удалить группу';

@@ -4,12 +4,19 @@ import { useOfflineSync } from '../../src/context/chat/useOfflineSync';
 import { useChatActions } from '../../src/context/chat/useChatActions';
 import { dataService } from '../../src/services/dataLayer';
 import { supabase } from '../../src/supabaseClient';
+import { getCachedMessagesForChat, getCachedMessages } from '../../src/utils/indexedDbHelper';
 
 const self = { id: 'delivery-self', name: 'Вы' };
 const group = { id: 'group', type: 'group', name: 'Группа', members: [self], messages: [] };
 const controller = { attempts: [], sent: [], alerts: [], modes: {} };
 window.__deliveryTest = controller;
 window.alert = message => controller.alerts.push(message);
+controller.online = (value) => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => value });
+  window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+};
+controller.readCache = () => getCachedMessagesForChat('group', self.id);
+controller.readLegacy = () => getCachedMessages('group', self.id);
 dataService.isLive = () => true;
 dataService.sendMessage = async (...args) => {
   controller.attempts.push(args);
@@ -76,11 +83,12 @@ function Harness() {
   const actions = useChatActions({
     currentUser: self, chats, setChats, activeChatId, setActiveChatId,
     activeChat: chats.find(chat => chat.id === activeChatId),
-    setOfflineQueue: sync.setOfflineQueue, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache
+    enqueueOfflineMessage: sync.enqueueOfflineMessage, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache
   });
   Object.assign(controller, {
     state: { chats, queue: sync.offlineQueue, online: sync.isOnline },
-    queue: sync.setOfflineQueue, sync: sync.syncOfflineMessages,
+    queue: async (items) => { for (const item of items) await sync.enqueueOfflineMessage(item); }, sync: sync.syncOfflineMessages,
+    discard: sync.deleteFailedMessage,
     addChat: chat => setChats(previous => [...previous.filter(item => item.id !== chat.id), chat]),
     select: setActiveChatId, send: actions.sendMessage,
     retry: sync.retrySendMessage

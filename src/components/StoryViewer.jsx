@@ -8,7 +8,6 @@ import {
   Pause,
   Play,
   Trash2,
-  Eye,
   Plus,
   Send
 } from 'lucide-react';
@@ -31,7 +30,7 @@ export default function StoryViewer() {
 
   const [isManualPaused, setIsManualPaused] = useState(false);
   const [isHolding, setIsHolding] = useState(false);
-  const [lastActiveStoryId, setLastActiveStoryId] = useState(null);
+  const [lastActiveStory, setLastActiveStory] = useState(null);
   const [mediaRetryKey, setMediaRetryKey] = useState(0);
   const [imageRenderError, setImageRenderError] = useState(false);
   const [replyText, setReplyText] = useState('');
@@ -43,17 +42,16 @@ export default function StoryViewer() {
   const replyScope = `${currentUser?.id}:${activeStoryId}`;
   const replyScopeRef = useRef(replyScope);
   replyScopeRef.current = replyScope;
-  const [floatingReaction, setFloatingReaction] = useState(null);
 
   const isPaused = isManualPaused || isHolding || replySending || Boolean(replyText);
 
   useEffect(() => {
     if (activeStoryId) {
-      setLastActiveStoryId(activeStoryId);
+      setLastActiveStory({ id: activeStoryId, owner: currentUser?.id });
     }
-  }, [activeStoryId]);
+  }, [activeStoryId, currentUser?.id]);
 
-  const displayStoryId = activeStoryId || lastActiveStoryId;
+  const displayStoryId = activeStoryId || (lastActiveStory?.owner === currentUser?.id ? lastActiveStory?.id : null);
   const displayStory = stories.find((s) => s.id === displayStoryId);
   const isOwnStory = displayStory?.userId === currentUser?.id;
 
@@ -95,7 +93,6 @@ export default function StoryViewer() {
     setReplyError('');
     replyRequestRef.current = null;
     clearTimeout(replyFeedbackTimerRef.current);
-    setFloatingReaction(null);
     return () => clearTimeout(replyFeedbackTimerRef.current);
   }, [displayStoryId, replyScope]);
 
@@ -361,13 +358,6 @@ export default function StoryViewer() {
     }
   };
 
-  const handleReaction = (emoji, e) => {
-    e.stopPropagation();
-    triggerHaptic(12);
-    setFloatingReaction(emoji);
-    setTimeout(() => setFloatingReaction(null), 1300);
-  };
-
   const handleSendReply = async (e) => {
     if (e) e.preventDefault();
     if (!replyText.trim() || !activeStoryId || !displayStory || replyRequestRef.current) return;
@@ -400,13 +390,6 @@ export default function StoryViewer() {
       onPointerCancel={handlePointerCancel}
     >
       {/* Background glass blur */}
-
-      {/* Floating Reaction Animation */}
-      {floatingReaction && (
-        <div className="story-floating-reaction-bubble">
-          {floatingReaction}
-        </div>
-      )}
 
       {/* Story Container */}
       <div
@@ -527,7 +510,7 @@ export default function StoryViewer() {
         </div>
 
         {/* =========================================================
-            TELEGRAM INTERACTIVE FOOTER (Captions, Reactions, Replies, Owner actions)
+            TELEGRAM INTERACTIVE FOOTER (Captions, Replies, Owner actions)
            ========================================================= */}
         <div className={`story-footer ${isOwnStory ? 'owner-footer' : 'viewer-footer'}`}>
           {/* Caption text */}
@@ -538,10 +521,6 @@ export default function StoryViewer() {
           {/* Owner controls */}
           {isOwnStory ? (
             <div className="story-owner-bar">
-              <div className="story-views-badge">
-                <Eye size={15} />
-                <span>1 просмотр</span>
-              </div>
               <div className="story-owner-actions">
                 <button
                   type="button"
@@ -570,23 +549,8 @@ export default function StoryViewer() {
               </div>
             </div>
           ) : (
-            /* Viewer controls (Reactions + Quick Reply) */
+            /* Viewer quick reply */
             <div className="story-viewer-interaction-bar">
-              <div className="story-reactions-row">
-                {['❤️', '🔥', '👍', '😂', '🎉', '👏'].map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    className="story-reaction-pill"
-                    onClick={(e) => handleReaction(emoji, e)}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    title={`Отправить реакцию ${emoji}`}
-                  >
-                    {emoji}
-                  </button>
-                ))}
-              </div>
-
               <form
                 className="story-reply-form"
                 onSubmit={handleSendReply}

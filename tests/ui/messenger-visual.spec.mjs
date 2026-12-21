@@ -108,3 +108,30 @@ test('story camera controls remain available when camera works', async ({ page }
   await expect(page.locator('.story-toolbar-btn.gallery')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Выбрать из галереи' })).toHaveCount(0);
 });
+
+test('story camera switches once and releases each previous camera stream', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.storyCameraStreams = [];
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async ({ video }) => {
+          const stream = document.createElement('canvas').captureStream();
+          window.storyCameraStreams.push({ facing: video.facingMode, track: stream.getVideoTracks()[0] });
+          return stream;
+        }
+      }
+    });
+  });
+  await page.goto(fixture);
+  await page.getByRole('button', { name: 'История', exact: true }).click();
+  const flip = page.getByRole('button', { name: 'Переключить камеру', exact: true });
+  await expect(flip).toBeVisible();
+  await flip.click();
+  await expect(flip).toBeVisible();
+  expect(await page.evaluate(() => window.storyCameraStreams.map(({ facing, track }) => [facing, track.readyState]))).toEqual([
+    ['user', 'ended'], ['environment', 'live']
+  ]);
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  expect(await page.evaluate(() => window.storyCameraStreams.every(({ track }) => track.readyState === 'ended'))).toBe(true);
+});

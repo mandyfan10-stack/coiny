@@ -49,7 +49,9 @@ test('Electron source enforces app protocol, navigation, permission and fuse bou
   assert.match(main, /setWindowOpenHandler/);
   assert.match(main, /return \{ action: 'deny' \}/);
   assert.match(main, /details\?\.isMainFrame === true/);
-  assert.match(main, /details\?\.userGesture === true/);
+  assert.match(main, /request\.userGesture/);
+  assert.match(main, /details\.mediaTypes/);
+  assert.match(main, /dialog\.showMessageBox\(window/);
   assert.match(main, /request\.frame === mainWindow\.webContents\.mainFrame/);
   assert.doesNotMatch(main, /sources\[0\]/);
   assert.match(fuses, /RunAsNode\]: false/);
@@ -119,11 +121,11 @@ test('Android backup cannot export WebView E2EE and offline queue state', async 
 
 test('offline syncing is single-flight, session-scoped, and preserves newly queued items', async () => {
   const sync = await read('src/context/chat/useOfflineSync.js');
-  assert.match(sync, /if \(syncPromiseRef\.current\)[\s\S]+return syncPromiseRef\.current/);
-  assert.match(sync, /sessionRef\.current\.generation === session\.generation/);
-  assert.match(sync, /if \(!isCurrentSession\(\)\) break/);
-  assert.match(sync, /prev\.filter\(\(q\) => q\.queueId !== item\.queueId\)/);
-  assert.match(sync, /if \(!currentUser\?\.id \|\| !queueLoaded \|\| queueOwnerId !== currentUser\.id\) return/);
+  assert.match(sync, /if \(syncRef\.current\)[\s\S]+return syncRef\.current/);
+  assert.match(sync, /sessionRef\.current === session/);
+  assert.match(sync, /withQueueEntryLock\(userId, queued\.queueId/);
+  assert.match(sync, /settleOfflineQueueEntry\(userId, item, confirmed\)/);
+  assert.doesNotMatch(sync, /saveOfflineQueue\(/);
 });
 
 test('image and sticker Edge Functions enforce content validation and bounded processing', async () => {

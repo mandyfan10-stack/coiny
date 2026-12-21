@@ -2,7 +2,7 @@ import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import SearchField from './ui/SearchField';
 import './NewChatModal.css';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
 import { useChat } from '../context/ChatContext';
 import { dataService } from '../services/dataLayer';
 import { X, Users, MessageSquare } from 'lucide-react';
@@ -110,6 +110,45 @@ export default function NewChatModal() {
     }
   }, [isNewChatOpen, newChatModalTab]);
 
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const canShowDialog = Boolean(currentUser && isNewChatOpen);
+  useEffect(() => {
+    if (!canShowDialog) return undefined;
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    if (!dialog) return undefined;
+
+    const getFocusable = () => [...dialog.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    )].filter(element => element.getClientRects().length > 0);
+    (dialog.querySelector('input:not([type="hidden"])') || dialog).focus({ preventScroll: true });
+
+    const onKeyDown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsNewChatOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = getFocusable();
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      const current = document.activeElement;
+      if (!first || !dialog.contains(current) || (event.shiftKey && (current === first || current === dialog)) ||
+          (!event.shiftKey && current === last)) {
+        event.preventDefault();
+        ((event.shiftKey ? last : first) || dialog).focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (opener?.isConnected && !dialog.contains(opener)) opener.focus({ preventScroll: true });
+    };
+  }, [canShowDialog, setIsNewChatOpen]);
+
   if (!currentUser) return null;
 
   const handleSelectUser = async (user) => {
@@ -156,10 +195,11 @@ export default function NewChatModal() {
 
   return (
     <div className={`settings-modal-overlay ${isNewChatOpen ? 'open' : ''}`}>
-      <div className="new-chat-container">
+      <div className="new-chat-container" ref={dialogRef} role="dialog" aria-modal="true"
+        aria-labelledby={titleId} tabIndex={-1} inert={!isNewChatOpen}>
         {/* Header */}
         <div className="settings-header">
-          <h3>{getTitle()}</h3>
+          <h3 id={titleId}>{getTitle()}</h3>
           <IconButton label="Закрыть создание чата" className="settings-close-btn" onClick={() => setIsNewChatOpen(false)}>
             <X size={20} />
           </IconButton>
@@ -174,7 +214,6 @@ export default function NewChatModal() {
                   placeholder="Введите имя или никнейм пользователя..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  autoFocus
               />
 
               {/* Results list */}
@@ -226,7 +265,6 @@ export default function NewChatModal() {
                   value={groupName}
                   onChange={(e) => setGroupName(e.target.value)}
                   required
-                  autoFocus
                 />
               </div>
 
@@ -328,7 +366,6 @@ export default function NewChatModal() {
                   value={channelName}
                   onChange={(e) => setChannelName(e.target.value)}
                   required
-                  autoFocus
                 />
               </div>
 

@@ -8,11 +8,12 @@ import {
 } from '../../utils/e2eeHelper';
 import {
   saveOfflineAttachment,
+  deleteOfflineAttachment,
   saveCachedMessage,
   deleteCachedMessage,
   updateCachedMessageFields
 } from '../../utils/indexedDbHelper';
-import { createManagedObjectUrl } from '../../utils/objectUrlRegistry';
+import { createManagedObjectUrl, revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
 import {
   cloneReactions,
   isAllowedReactionEmoji,
@@ -25,6 +26,8 @@ import { resolveSharedKey } from './decryptHelpers';
 import { canEditMessage, preferMessageBody } from '../../utils/messageContent.ts';
 import { prepareForwardMedia } from '../../services/forwardMedia';
 import { isSavedMessagesChat, requiresPersonalE2EE } from '../../utils/savedMessages';
+import { canMarkVisibleChat, isUnreadIncoming } from '../../utils/chatReadState.js';
+import { compareMessages } from '../../utils/messageCursor.ts';
 
 /**
  * Chat mutations: create/delete, send, reactions, members, settings.
@@ -36,7 +39,7 @@ export function useChatActions({
   activeChatId,
   setActiveChatId,
   fetchChats,
-  setOfflineQueue,
+  enqueueOfflineMessage,
   e2eePrivateKeyRef,
   sharedKeysCacheRef,
   setSharedKeysCache
@@ -46,28 +49,50 @@ export function useChatActions({
   if (sessionRef.current.userId !== currentUser?.id) sessionRef.current = { userId: currentUser?.id };
   const session = sessionRef.current;
   const isCurrentSession = useCallback(() => sessionRef.current === session, [session]);
-  const markMessagesAsRead = useCallback(async (chatId) => {
-    if (!currentUser || !chatId) return;
+  const lastReadRequestRef = useRef(new Map());
+  const markMessagesAsRead = useCallback(async (chatId, anchor) => {
+    if (!currentUser || !chatId || !anchor?.id || !canMarkVisibleChat() || !isCurrentSession()) return;
+    const previous = lastReadRequestRef.current.get(chatId);
+    if (previous?.session === session && compareMessages(previous.anchor, anchor) >= 0) return;
+    const request = { session, anchor };
+    lastReadRequestRef.current.set(chatId, request);
     try {
-      await dataService.markMessagesAsRead(chatId, currentUser.id);
-
-      setChats((prevChats) => prevChats.map((c) => {
-        if (c.id === chatId) {
-          const updatedMessages = c.messages.map((m) => {
-            if (m.senderId !== currentUser.id && !m.read) {
-              updateCachedMessageFields(m.id, { read: true });
-              return { ...m, read: true };
-            }
-            return m;
-          });
-          return { ...c, messages: updatedMessages, unread_count: 0 };
-        }
-        return c;
+      const result = await dataService.markMessagesAsRead(chatId, currentUser.id, anchor.id);
+      if (result === false) {
+        if (lastReadRequestRef.current.get(chatId) === request) lastReadRequestRef.current.delete(chatId);
+        return;
+      }
+      if (!isCurrentSession()) return;
+      setChats((prevChats) => prevChats.map((chat) => {
+        if (chat.id !== chatId) return chat;
+        let newlyRead = 0;
+        const messages = chat.messages.map((message) => {
+          if (compareMessages(message, anchor) > 0 || !isUnreadIncoming(message, currentUser.id)) return message;
+          newlyRead += 1;
+          const fields = { readForViewer: true, reads: [...new Set([...(message.reads || []), currentUser.id])] };
+          void updateCachedMessageFields(message.id, fields);
+          return { ...message, ...fields };
+        });
+        if (!newlyRead && typeof chat.unread_count !== 'number') return chat;
+        // Own realtime receipts may arrive before this RPC resolves. Only
+        // decrement rows not yet acknowledged locally; then reconcile the total.
+        const remaining = typeof chat.unread_count === 'number'
+          ? Math.max(0, chat.unread_count - newlyRead) : undefined;
+        return { ...chat, messages, unread_count: remaining };
       }));
-    } catch (e) {
-      console.error(e);
+      if (dataService.isLive()) {
+        const counts = await dataService.fetchUnreadChatCounts([chatId]).catch(() => null);
+        const exact = counts?.get(chatId);
+        if (Number.isSafeInteger(exact) && isCurrentSession() && lastReadRequestRef.current.get(chatId) === request) {
+          setChats((previousChats) => previousChats.map((chat) => chat.id === chatId
+            ? { ...chat, unread_count: exact } : chat));
+        }
+      }
+    } catch (error) {
+      if (lastReadRequestRef.current.get(chatId) === request) lastReadRequestRef.current.delete(chatId);
+      console.error('Failed to mark messages as read:', error);
     }
-  }, [currentUser, setChats]);
+  }, [currentUser, session, isCurrentSession, setChats]);
 
   const createChat = useCallback(async (target, type = 'personal', initialMembers = [], options = {}) => {
     if (!currentUser) return null;
@@ -270,15 +295,33 @@ export function useChatActions({
       }
     }
 
-    setChats((prevChats) => prevChats.map((c) => {
-      if (c.id === targetChatId) {
-        return { ...c, messages: [...c.messages, optimisticMsg] };
+    const addOptimistic = () => setChats((prevChats) => prevChats.map((chat) => (
+      chat.id === targetChatId && !chat.messages.some((message) => message.id === messageId)
+        ? { ...chat, messages: [...chat.messages, optimisticMsg] } : chat
+    )));
+    const makeQueueEntry = () => createOfflineQueueItem({
+      chatId: targetChatId, senderId: currentUser.id, text: wireText,
+      forwardedFrom: options.forwardedFrom, replyToId, media: tempMediaUrl,
+      optimisticId: messageId, hasOfflineMedia, mediaType: offlineMediaType
+    });
+    if (dataService.isLive() && (!navigator.onLine || hasOfflineMedia)) {
+      try {
+        if (!(await enqueueOfflineMessage(makeQueueEntry(), optimisticMsg))) return false;
+        addOptimistic();
+        playSound('outgoing');
+        return messageId;
+      } catch (error) {
+        revokeManagedObjectUrl(`offline:${messageId}`);
+        if (hasOfflineMedia) await deleteOfflineAttachment(messageId).catch(() => {});
+        if (isCurrentSession() && !options.requireConfirmation) alert('Не удалось сохранить сообщение на устройстве. Черновик остался на месте.');
+        console.error('Failed to enqueue outgoing message:', error);
+        return false;
       }
-      return c;
-    }));
+    }
 
-    saveCachedMessage(optimisticMsg, targetChatId, currentUser.id);
-
+    addOptimistic();
+    await saveCachedMessage(optimisticMsg, targetChatId, currentUser.id);
+    if (!isCurrentSession()) return false;
     playSound('outgoing');
 
     if (!dataService.isLive() && sendingChat) {
@@ -324,21 +367,6 @@ export function useChatActions({
       }
     }
 
-    if (!navigator.onLine || hasOfflineMedia) {
-      setOfflineQueue((prev) => [...prev, createOfflineQueueItem({
-        chatId: targetChatId,
-        senderId: currentUser.id,
-        text: wireText,
-        forwardedFrom: options.forwardedFrom,
-        replyToId,
-        media: tempMediaUrl,
-        optimisticId: messageId,
-        hasOfflineMedia,
-        mediaType: offlineMediaType
-      })]);
-      return messageId;
-    }
-
     return (async () => {
       try {
         let textToSend = wireText;
@@ -377,8 +405,9 @@ export function useChatActions({
         }
 
         if (!isCurrentSession()) return false;
-        await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, { forwardedFrom: forwardedFromToSend });
+        const sent = await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, { forwardedFrom: forwardedFromToSend });
         if (!isCurrentSession()) return false;
+        if (dataService.isLive() && !sent?.id) throw new Error('Сервер не подтвердил отправку сообщения.');
         // Persist confirmed status to IndexedDB cache
         updateCachedMessageFields(messageId, { isOptimistic: false, isPending: false });
 
@@ -400,43 +429,28 @@ export function useChatActions({
         if (!isCurrentSession()) return false;
         console.error('Send failed:', error);
         const isNetwork = isNetworkError(error);
-        if (isNetwork && !options.requireConfirmation) {
-          updateCachedMessageFields(messageId, { isPending: true });
-          setChats((prevChats) => prevChats.map((c) => {
-            if (c.id === targetChatId) {
-              return {
-                ...c,
-                messages: c.messages.map((m) => (m.id === messageId ? { ...m, isPending: true } : m))
-              };
-            }
-            return c;
-          }));
-
-          setOfflineQueue((prev) => [...prev, createOfflineQueueItem({
-            chatId: targetChatId,
-            senderId: currentUser.id,
-            text: wireText,
-            forwardedFrom: options.forwardedFrom,
-            replyToId,
-            media,
-            optimisticId: messageId,
-            hasOfflineMedia: false
-          })]);
-          return messageId;
-        } else {
-          deleteCachedMessage(messageId);
-          setChats((prevChats) => prevChats.map((c) => {
-            if (c.id === targetChatId) {
-              return { ...c, messages: c.messages.filter((m) => m.id !== messageId) };
-            }
-            return c;
-          }));
-          if (!options.requireConfirmation) alert(`Не удалось отправить сообщение: ${error.message}`);
+        if (isNetwork && !options.requireConfirmation && dataService.isLive()) {
+          try {
+            if (!(await enqueueOfflineMessage(makeQueueEntry(), { ...optimisticMsg, isPending: true }))) return false;
+            setChats((prevChats) => prevChats.map((chat) => chat.id === targetChatId ? {
+              ...chat, messages: chat.messages.map((message) => message.id === messageId && message.isOptimistic
+                ? { ...message, isPending: true } : message)
+            } : chat));
+            return messageId;
+          } catch (queueError) {
+            console.error('Failed to enqueue outgoing message:', queueError);
+          }
         }
+        if (!isCurrentSession()) return false;
+        deleteCachedMessage(messageId);
+        setChats((prevChats) => prevChats.map((chat) => chat.id === targetChatId ? {
+          ...chat, messages: chat.messages.filter((message) => message.id !== messageId || !message.isOptimistic)
+        } : chat));
+        if (!options.requireConfirmation) alert(`Не удалось отправить сообщение: ${error.message}`);
         return false;
       }
     })();
-  }, [chats, activeChatId, currentUser, isCurrentSession, setSharedKeysCache, setChats, setOfflineQueue, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [chats, activeChatId, currentUser, isCurrentSession, setSharedKeysCache, setChats, enqueueOfflineMessage, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   const sendStoryReply = useCallback(async (story, text) => {
     const body = typeof text === 'string' ? text.trim() : '';
@@ -640,10 +654,11 @@ export function useChatActions({
   }, [currentUser, setChats]);
 
   const addMemberToChat = useCallback(async (chatId, username) => {
-    if (!currentUser || !chatId || !username.trim()) return { error: 'Неверные данные' };
+    if (!currentUser || !chatId || !username.trim() || !isCurrentSession()) return { error: 'Неверные данные' };
     try {
       const newMember = await dataService.addMemberToChat(chatId, username);
-      setChats((prev) => prev.map((c) => {
+      if (!isCurrentSession()) return { error: 'Сессия изменилась' };
+      setChats((prev) => !isCurrentSession() ? prev : prev.map((c) => {
         if (c.id === chatId) {
           if (c.members.some((m) => m.id === newMember.id)) return c;
           return { ...c, members: [...c.members, newMember] };
@@ -654,7 +669,7 @@ export function useChatActions({
     } catch (e) {
       return { error: e.message };
     }
-  }, [currentUser, setChats]);
+  }, [currentUser, setChats, isCurrentSession]);
 
   const openSavedMessages = useCallback(async (options = {}) => {
     if (!currentUser || !isCurrentSession()) return null;

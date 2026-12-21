@@ -1,3 +1,5 @@
+import { CANONICAL_WEB_APP_URL, isBrowserWebLocation } from './appWebLocation.js';
+
 const RECOVERY_STORAGE_KEY = 'coiny_password_recovery';
 const INVALID_LINK = 'Ссылка недействительна или истекла. Запросите новое письмо для восстановления.';
 
@@ -5,8 +7,8 @@ const INVALID_LINK = 'Ссылка недействительна или ист�
 export function getPasswordRecoveryRedirectUrl(href = globalThis.location?.href) {
   let url;
   try { url = new URL(href); } catch { /* use the canonical web app below */ }
-  if (!url || !['http:', 'https:'].includes(url.protocol)) {
-    url = new URL('https://mandyfan10-stack.github.io/coiny/');
+  if (!isBrowserWebLocation(url)) {
+    url = new URL(CANONICAL_WEB_APP_URL);
   }
   url.search = '';
   url.hash = '';

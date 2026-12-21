@@ -923,3 +923,11 @@
 .story-studio-card button:focus-visible, .story-container button:focus-visible { outline: 2px solid white; outline-offset: -2px; }
 
 @media (prefers-reduced-motion: reduce) { .story-container, .story-studio-card, .story-viewer-overlay, .story-studio-overlay, .story-floating-reaction-bubble { animation: none; transition: none; } }
+
+.story-audience-note {
+  display: block;
+  color: #fff;
+  text-shadow: 0 1px 3px #000;
+  padding: 2px 6px;
+  font-size: 11px;
+}

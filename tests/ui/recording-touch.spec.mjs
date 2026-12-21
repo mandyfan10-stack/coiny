@@ -43,3 +43,15 @@ for (const gesture of ['lock', 'cancel']) {
     }
   });
 }
+
+test('keyboard activation gives access to hands-free recording controls', async ({ page }) => {
+  await page.goto('/tests/ui/interface-fixture.html');
+  const mic = page.getByRole('button', { name: 'Голосовое сообщение', exact: true });
+  await mic.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.recording-panel.locked')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Приостановить запись', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Удалить запись', exact: true }).click();
+  await expect(page.locator('.recording-panel')).toHaveCount(0);
+  await expect(mic).toBeVisible();
+});

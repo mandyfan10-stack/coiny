@@ -1,4 +1,24 @@
 // @ts-check
+import { parseNotificationTarget } from '../utils/notificationTarget.ts';
+
+export const NOTIFICATION_READY_TIMEOUT_MS = 1500;
+
+/**
+ * A failed registration must never leave notification delivery waiting forever.
+ * @param {Pick<ServiceWorkerContainer, 'ready'> | undefined} serviceWorker
+ * @param {number} [timeoutMs]
+ * @returns {Promise<ServiceWorkerRegistration | null>}
+ */
+export function waitForNotificationRegistration(serviceWorker, timeoutMs = NOTIFICATION_READY_TIMEOUT_MS) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    Promise.resolve(serviceWorker?.ready).then(
+      registration => { clearTimeout(timer); resolve(registration || null); },
+      () => { clearTimeout(timer); resolve(null); }
+    );
+  });
+}
+
 export function isNotificationSupported() {
   return typeof window !== 'undefined' && 'Notification' in window;
 }
@@ -31,9 +51,9 @@ export async function initNotificationService() {
       const swPath = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
         ? `${import.meta.env.BASE_URL.replace(/\/+$/, '')}/sw.js`
         : './sw.js';
-      await navigator.serviceWorker.register(swPath).catch(() => {});
+      return await navigator.serviceWorker.register(swPath);
     } catch {
-      /* ignore service worker errors in restricted environments */
+      // Desktop Notification remains available if worker registration fails.
     }
   }
 }
@@ -43,18 +63,10 @@ export async function initNotificationService() {
  * Works across Android Chrome, PWA, Mobile, and Desktop browsers.
  *
  * @param {Object} options
- * @param {string} options.title - Notification title (e.g. sender name)
- * @param {string} options.body - Message preview text or call status
- * @param {string} [options.icon] - Icon or avatar URL
- * @param {string} [options.tag] - Grouping tag (e.g. chatId)
- * @param {any} [options.data] - Arbitrary payload
+ * @param {unknown} [options.data] - Recipient-bound routing target
  * @param {(() => void) | null} [options.onClick] - Click handler (brings chat into focus)
  */
 export async function showIncomingNotification({
-  title,
-  body,
-  icon = '/favicon.svg',
-  tag = 'coingram-notification',
   data = null,
   onClick = null
 }) {
@@ -66,21 +78,24 @@ export async function showIncomingNotification({
     const isTabActive = typeof document !== 'undefined' && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
     if (isTabActive) return null;
 
+    const target = parseNotificationTarget(data);
+    const defaultIcon = `${import.meta.env?.BASE_URL || './'}favicon.svg`;
     const notifOptions = {
-      body: body || 'Новое сообщение',
-      icon: icon || '/favicon.svg',
-      badge: '/favicon.svg',
-      tag,
-      data,
+      // Lock-screen text intentionally omits sender, chat title and content.
+      body: 'Новое сообщение',
+      icon: defaultIcon,
+      badge: defaultIcon,
+      tag: target ? `coiny:${target.ownerId}:${target.chatId}` : 'coiny-message',
+      data: target,
       silent: false
     };
 
     // Tier 1: ServiceWorkerRegistration (Required on Android / Chrome Mobile / PWA)
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       try {
-        const registration = await navigator.serviceWorker.ready;
+        const registration = await waitForNotificationRegistration(navigator.serviceWorker);
         if (registration && typeof registration.showNotification === 'function') {
-          await registration.showNotification(title || 'Coiny', notifOptions);
+          await registration.showNotification('Coiny', notifOptions);
           return registration;
         }
       } catch {
@@ -90,7 +105,7 @@ export async function showIncomingNotification({
 
     // Tier 2: Desktop Web Standard Notification API
     try {
-      const notification = new Notification(title || 'Coiny', notifOptions);
+      const notification = new Notification('Coiny', notifOptions);
       notification.onclick = (event) => {
         event.preventDefault();
         try {
@@ -122,4 +137,3 @@ export default {
   initNotificationService,
   showIncomingNotification
 };
-

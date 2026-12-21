@@ -155,6 +155,11 @@ async function captureUserMedia(constraints) {
   if (constraints?.video) return captureVideo('camera');
   const attempt = { kind: 'audio', stage: 'requested' };
   control.captureAttempts.push(attempt);
+  if (control.rejectNextAudio) {
+    control.rejectNextAudio = false;
+    attempt.stage = 'failed';
+    throw new DOMException('Fixture microphone denied', 'NotAllowedError');
+  }
   let context;
   let stream;
   if (nativeMockCapture) stream = await nativeMediaDevices.getUserMedia(constraints);
@@ -187,7 +192,14 @@ supabase.channel = (topic, options = {}) => {
   const channel = {
     topic: `realtime:${topic}`, listeners: [], connected: false,
     on(type, filter, callback) { this.listeners.push({ type, event: filter.event, callback }); return this; },
-    subscribe(callback) { this.subscription = callback; setTimeout(() => this.connect(true), 0); return this; },
+    subscribe(callback) {
+      this.subscription = callback;
+      if (topic.endsWith(':media') && control.failNextMediaSubscription) {
+        control.failNextMediaSubscription = false;
+        setTimeout(() => callback('TIMED_OUT'), 0);
+      } else setTimeout(() => this.connect(true), 0);
+      return this;
+    },
     connect(connected) {
       this.connected = connected;
       this.subscription(connected ? 'SUBSCRIBED' : 'CHANNEL_ERROR');
@@ -251,6 +263,7 @@ function Probe({ id }) {
     <button onClick={api.acceptCall}>Accept {id}</button>
     <button onClick={api.rejectCall}>Reject {id}</button>
     <button onClick={api.endCall}>End {id}</button>
+    <button onClick={api.retryCallConnection}>Retry {id}</button>
     <button onClick={api.toggleCallMute}>Mute {id}</button>
     <button onClick={api.toggleVoiceEnhancement}>Voice {id}</button>
     <button onClick={() => { control.operations.push({ side: id, kind: 'camera' }); return api.toggleCallVideo(); }}>Camera {id}</button>
@@ -259,7 +272,7 @@ function Probe({ id }) {
     <button onClick={() => control.updates[id]()}>Profile {id}</button>
   </section>;
 }
-function Side({ initialUser }) {
+function Side({ initialUser, instance = initialUser.id }) {
   const [user, setUser] = React.useState(initialUser);
   control.updates[user.id] = () => setUser(previous => ({ ...previous, theme: `theme-${Date.now()}` }));
   const [visibleChats, setChats] = React.useState(chats);
@@ -279,7 +292,7 @@ function Side({ initialUser }) {
     return envelope.decoded;
   }, [user]);
   return <AuthContext.Provider value={{ currentUser: user }}><ChatContext.Provider value={{ chats: visibleChats }}>
-    <E2EEContext.Provider value={{ encryptEvent, decryptEvent }}><CallProvider><Probe id={user.id}/></CallProvider></E2EEContext.Provider>
+    <E2EEContext.Provider value={{ encryptEvent, decryptEvent }}><CallProvider><Probe id={instance}/></CallProvider></E2EEContext.Provider>
   </ChatContext.Provider></AuthContext.Provider>;
 }
 control.rejoin = () => {
@@ -333,4 +346,8 @@ control.snapshot = async () => ({
   capabilities: control.capabilities,
   ui: Object.fromEntries(Object.entries(control.apis).map(([id, api]) => [id, { status: api.callState.status, transport: api.callState.webrtcState, mediaError: api.mediaError, voiceEnabled: api.voiceEnhancementEnabled, participants: api.groupCallParticipants.map(member => ({ id: member.id, camera: Boolean(member.cameraStream), video: Boolean(member.videoStream) })) }]))
 });
-createRoot(document.getElementById('root')).render(<>{users.map(user => <Side key={user.id} initialUser={user}/>)}</>);
+const secondDevice = new URLSearchParams(location.search).has('second');
+createRoot(document.getElementById('root')).render(<>
+  {users.map(user => <Side key={user.id} initialUser={user}/>)}
+  {secondDevice && <Side key="B2" initialUser={users[1]} instance="B2"/>}
+</>);

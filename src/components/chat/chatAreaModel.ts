@@ -3,11 +3,14 @@
  * unread/date dividers, recording gestures and media captions.
  */
 
+import { isUnreadIncoming } from '../../utils/chatReadState.js';
+
 interface ChatLike {
   id?: string;
   type?: string;
   createdBy?: string | null;
   requiresUpdate?: boolean;
+  members?: Array<{ id?: string | null; role?: string | null } | null> | null;
   settings?: { only_admins_can_post?: boolean; allow_media?: boolean } | null;
   unread_count?: number;
   messages?: MessageLike[];
@@ -18,6 +21,8 @@ interface MessageLike {
   senderId?: string;
   text?: string | null;
   read?: boolean;
+  readForViewer?: boolean;
+  reads?: string[];
   timestamp?: Date | string | number | null;
 }
 
@@ -33,13 +38,16 @@ export function getChatPermissions(chat: ChatLike | null | undefined, currentUse
   const isOwner = Boolean(chat && currentUserId && (
     chat.createdBy === currentUserId || chat.createdBy === 'current'
   ));
+  const canAdminister = isOwner || Boolean(currentUserId && chat?.members?.some(
+    member => member?.id === currentUserId && member.role === 'admin'
+  ));
   const canPost = !chat?.requiresUpdate && (!chat ||
     chat.type === 'personal' ||
-    isOwner ||
+    canAdminister ||
     (chat.type === 'group' && !chat.settings?.only_admins_can_post));
   const canSendMedia = !chat ||
     chat.type === 'personal' ||
-    isOwner ||
+    canAdminister ||
     chat.settings?.allow_media !== false;
   return { isOwner, canPost, canSendMedia };
 }
@@ -107,10 +115,6 @@ export function isOwnSender(senderId: string | null | undefined, currentUserId: 
   return senderId === currentUserId || senderId === 'current';
 }
 
-function isUnreadIncoming(message: MessageLike, currentUserId: string | null | undefined): boolean {
-  return !isOwnSender(message.senderId, currentUserId) && !message.read;
-}
-
 /** Unread total, preferring the server counter over local read flags. */
 export function countUnreadMessages(chat: ChatLike | null | undefined, currentUserId: string | null | undefined): number {
   if (typeof chat?.unread_count === 'number') return chat.unread_count;
@@ -120,7 +124,10 @@ export function countUnreadMessages(chat: ChatLike | null | undefined, currentUs
 
 /** Index of the row that gets the "unread messages" divider, or -1. */
 export function getFirstUnreadIndex(messages: MessageLike[], unreadCount: number | undefined, currentUserId: string | null | undefined): number {
-  if (typeof unreadCount === 'number' && unreadCount > 0) return messages.length - unreadCount;
+  if (messages.some((message) => typeof message.readForViewer === 'boolean' || Array.isArray(message.reads))) {
+    return messages.findIndex(message => isUnreadIncoming(message, currentUserId));
+  }
+  if (typeof unreadCount === 'number' && unreadCount > 0) return Math.max(0, messages.length - unreadCount);
   return messages.findIndex(message => isUnreadIncoming(message, currentUserId));
 }
 

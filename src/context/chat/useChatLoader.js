@@ -17,6 +17,14 @@ import { decryptMessageFields, resolveSharedKey } from './decryptHelpers';
 import { compareMessages, getMessageCursor } from '../../utils/messageCursor.ts';
 import { createHistorySnapshot, retainCachedMessage } from '../../utils/messageHistory.js';
 
+const PAGE_SIZE = 100;
+const MAX_RECONNECT_PAGES = 20;
+const isLocalPending = (message) => message.isPending || message.isOptimistic || message.isFailed;
+
+function readStateForViewer(message, viewerId, live) {
+  return live ? { ...message, readForViewer: Boolean(message.readForViewer || message.reads?.includes(viewerId)) } : message;
+}
+
 /**
  * Load / paginate chat list and message history with E2EE decrypt.
  */
@@ -94,11 +102,13 @@ export function useChatLoader({
         if (!isCurrentSession()) return;
         if (!chat || chat.id === activeChatIdRef.current) continue;
         try {
-          const cached = await getCachedMessages(chat.id, currentUserId);
+          const stored = await getCachedMessages(chat.id, currentUserId);
+          const cached = stored?.filter((message) => !isLocalPending(message));
           if (!isCurrentSession()) return;
           if (cached && cached.length > 1) {
             setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
-              if (isCurrentSession() && c.id === chat.id && (!c.messages || c.messages.length <= 1)) {
+              if (isCurrentSession() && c.id === chat.id && (!c.messages?.length
+                || (c.messages.length === 1 && cached.some((message) => message.id === c.messages[0].id)))) {
                 return { ...c, messages: cached };
               }
               return c;
@@ -145,13 +155,20 @@ export function useChatLoader({
     }
   }, [currentUser, currentUserId, isCurrentSession, setChats, setSessionSharedKeys, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
-  const fetchChats = useCallback(async () => {
+  const fetchChats = useCallback(async ({ prewarm = true } = {}) => {
     if (!currentUserId || !isCurrentSession()) return;
     try {
       const data = await dataService.fetchChats(currentUserId);
       if (!isCurrentSession()) return;
       // Guard non-array payloads (RPC/edge/proxy) so we never throw "X is not iterable".
       const list = Array.isArray(data) ? data : [];
+      const live = dataService.isLive();
+      const counts = live
+        ? await dataService.fetchUnreadChatCounts(list.map((chat) => chat.id)).catch((error) => {
+            console.error('Failed to load unread counts:', error);
+            return null;
+          }) : null;
+      if (!isCurrentSession()) return;
 
       const formattedChats = await Promise.all(list.map(async (chat) => {
         const members = Array.isArray(chat?.members) ? chat.members : [];
@@ -176,14 +193,15 @@ export function useChatLoader({
         }
 
         const messages = await Promise.all(
-          rawMessages.map((m) => decryptMessageFields(m, sharedKey, chat.type === 'personal'))
+          rawMessages.map((m) => decryptMessageFields(readStateForViewer(m, currentUserId, live), sharedKey, chat.type === 'personal'))
         );
 
-        return { ...chat, members, messages };
+        const count = counts?.get(chat.id);
+        return { ...chat, members, messages, ...(Number.isSafeInteger(count) ? { unread_count: count } : {}) };
       }));
       if (!isCurrentSession()) return;
 
-      const parsed = await loadOfflineQueue(currentUserId);
+      const parsed = await loadOfflineQueue(currentUserId).catch(() => []);
       if (!isCurrentSession()) return;
       const localQueue = Array.isArray(parsed) ? parsed : [];
 
@@ -201,8 +219,9 @@ export function useChatLoader({
 
       const updatedChats = formattedChats.map((c) => {
         const baseMessages = Array.isArray(c.messages) ? c.messages : [];
+        const confirmedIds = new Set(baseMessages.map((message) => message.id));
         const pendingMsgs = localQueue
-          .filter((q) => q && q.chatId === c.id)
+          .filter((q) => q && q.chatId === c.id && !confirmedIds.has(q.optimisticId))
           .map((q) => ({
             id: q.optimisticId,
             senderId: currentUserId,
@@ -211,7 +230,7 @@ export function useChatLoader({
             media: q.media,
             replyTo: q.replyToId,
             read: false,
-            timestamp: new Date(),
+            timestamp: new Date(q.queuedAt || Date.now()),
             isPending: !q.isFailed,
             isFailed: !!q.isFailed,
             isOptimistic: true
@@ -250,7 +269,8 @@ export function useChatLoader({
               media: keepLocalBody ? message.media : refreshed.media,
               isLocked: keepLocalBody ? message.isLocked : refreshed.isLocked,
               read: Boolean(message.read || refreshed.read),
-              reads: refreshed.reads?.length ? refreshed.reads : message.reads,
+              readForViewer: message.readForViewer || refreshed.readForViewer,
+              reads: [...new Set([...(message.reads || []), ...(refreshed.reads || [])])],
               reactions: refreshed.reactions ?? message.reactions
             };
           });
@@ -262,6 +282,7 @@ export function useChatLoader({
 
           return {
             ...nextChat,
+            unread_count: nextChat.unread_count ?? existingChat.unread_count,
             messages: [...existingMessages, ...missingPreviewMessages].sort(
               (left, right) => new Date(left.timestamp) - new Date(right.timestamp)
             )
@@ -270,7 +291,7 @@ export function useChatLoader({
       });
 
       // Smart Pre-warming: quietly cache top chats in idle moments
-      prewarmTopChats(updatedChats);
+      if (prewarm) prewarmTopChats(updatedChats);
       saveCachedChatList(updatedChats, currentUserId);
       return updatedChats;
     } catch (e) {
@@ -278,7 +299,7 @@ export function useChatLoader({
     }
   }, [currentUserId, currentUser?.name, isCurrentSession, setSessionSharedKeys, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, prewarmTopChats]);
 
-  const loadActiveChatMessages = useCallback(async (chatId) => {
+  const loadActiveChatMessages = useCallback(async (chatId, { reconcile = false } = {}) => {
     if (!chatId || !currentUser || !isCurrentSession()) return;
     const existingChat = chatsRef.current.find((chat) => chat.id === chatId);
     const initialMessages = existingChat?.messages || [];
@@ -293,10 +314,23 @@ export function useChatLoader({
     setIsSyncing((prev) => ({ ...prev, [chatId]: true }));
     setHistoryLoadStatus((prev) => ({ ...prev, [chatId]: 'loading' }));
     try {
-      const msgsRaw = await dataService.loadChatMessages(chatId, 100);
+      const msgsRaw = await dataService.loadChatMessages(chatId, PAGE_SIZE);
       if (!isCurrentRequest()) return;
       if (!Array.isArray(msgsRaw)) throw new Error('Некорректный ответ сервера при загрузке истории.');
-      const msgs = msgsRaw;
+      const oldestPreviouslyLoaded = reconcile
+        ? initialMessages.filter((message) => !isLocalPending(message)).sort(compareMessages)[0] : null;
+      let page = msgsRaw;
+      let msgs = msgsRaw;
+      for (let pages = 1; oldestPreviouslyLoaded && page.length === PAGE_SIZE && pages < MAX_RECONNECT_PAGES; pages += 1) {
+        const cursor = getMessageCursor(page[0]);
+        if (!cursor || compareMessages(cursor, oldestPreviouslyLoaded) <= 0) break;
+        page = await dataService.loadChatMessages(chatId, PAGE_SIZE, cursor);
+        if (!isCurrentRequest()) return;
+        if (!Array.isArray(page)) throw new Error('Некорректный ответ сервера при загрузке истории.');
+        const nextCursor = getMessageCursor(page[0]);
+        if (nextCursor && compareMessages(nextCursor, cursor) >= 0) break;
+        msgs = [...page, ...msgs];
+      }
       const chat = chatsRef.current.find((c) => c.id === chatId);
       if (!chat) return;
 
@@ -310,10 +344,10 @@ export function useChatLoader({
       });
 
       const decryptedMsgs = await Promise.all(
-        msgs.map((m) => decryptMessageFields(m, sharedKey, chat.type === 'personal'))
+        msgs.map((m) => decryptMessageFields(readStateForViewer(m, currentUserId, dataService.isLive()), sharedKey, chat.type === 'personal'))
       );
       if (!isCurrentRequest()) return;
-      const snapshot = createHistorySnapshot(decryptedMsgs, 100);
+      const snapshot = createHistorySnapshot(decryptedMsgs, page.length === PAGE_SIZE ? PAGE_SIZE : decryptedMsgs.length + 1);
       historySnapshotsRef.current.set(chatId, snapshot);
 
       // Seamless Merge: preserve local optimistic & unlocked bodies without visual jumps
@@ -336,7 +370,8 @@ export function useChatLoader({
             media: keepLocalBody ? existing.media : incoming.media,
             isLocked: keepLocalBody ? existing.isLocked : incoming.isLocked,
             read: Boolean(existing.read || incoming.read),
-            reads: incoming.reads?.length ? incoming.reads : existing.reads,
+            readForViewer: existing.readForViewer || incoming.readForViewer,
+            reads: [...new Set([...(existing.reads || []), ...(incoming.reads || [])])],
             reactions: incoming.reactions ?? existing.reactions
           };
         });
@@ -488,11 +523,22 @@ export function useChatLoader({
     }
 
     // Always hydrate from IndexedDB to show full cached history (not just preview messages)
-    readCachedMessages(activeChatId, currentUserId).then((cached) => {
+    readCachedMessages(activeChatId, currentUserId).then(async (cached) => {
       if (!isMounted || !isCurrentSession()) return;
       if (Array.isArray(cached) && cached.length > 0) {
+        const durable = cached.some(isLocalPending)
+          ? await loadOfflineQueue(currentUserId).catch(() => []) : [];
+        if (!isMounted || !isCurrentSession()) return;
+        const queuedById = new Map(durable.map((entry) => [entry.optimisticId, entry]));
+        // A canceled send may remain in an older cached page. A pending
+        // message can be restored only if its durable outbox entry exists.
+        const durableCache = cached.flatMap((message) => {
+          if (!isLocalPending(message)) return [message];
+          const entry = queuedById.get(message.id);
+          return entry ? [{ ...message, isPending: !entry.isFailed, isFailed: Boolean(entry.isFailed) }] : [];
+        });
         const snapshot = historySnapshotsRef.current.get(activeChatId);
-        const eligibleCache = snapshot ? cached.filter((message) => retainCachedMessage(message, snapshot)) : cached;
+        const eligibleCache = snapshot ? durableCache.filter((message) => retainCachedMessage(message, snapshot)) : durableCache;
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
           if (c.id !== activeChatId || !isMounted || !isCurrentSession()) return c;
           const currentMsgs = Array.isArray(c.messages) ? c.messages : [];
@@ -519,7 +565,8 @@ export function useChatLoader({
               media: keepCurrentBody ? current.media : message.media,
               isLocked: keepCurrentBody ? current.isLocked : message.isLocked,
               read: Boolean(current.read || message.read),
-              reads: current.reads?.length ? current.reads : message.reads
+              readForViewer: current.readForViewer || message.readForViewer,
+              reads: [...new Set([...(current.reads || []), ...(message.reads || [])])]
             };
           });
           const additional = currentMsgs.filter((message) => !cachedIds.has(message.id));

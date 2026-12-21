@@ -8,7 +8,7 @@ import { ChatContext } from '../../src/context/ChatContext';
 import { useChatLoader } from '../../src/context/chat/useChatLoader';
 import { useChatUiState } from '../../src/context/chat/useChatUiState';
 import { dataService } from '../../src/services/dataLayer';
-import { saveCachedMessagesBatch, getCachedMessagesForChat, getCachedMessages, getCachedMessagesBeforeTimestamp } from '../../src/utils/indexedDbHelper';
+import { saveCachedMessagesBatch, getCachedMessagesForChat, getCachedMessages, getCachedMessagesBeforeTimestamp, putOfflineQueueEntry } from '../../src/utils/indexedDbHelper';
 import { createHistorySnapshot } from '../../src/utils/messageHistory';
 import ChatArea from '../../src/components/ChatArea';
 import NewChatModal from '../../src/components/NewChatModal';
@@ -22,8 +22,19 @@ const requests = [];
 const controller = {
   requests,
   reactionCalls: [],
+  readAnchors: [],
   cache: {
-    seed: (messages, chatId = 'a', userId = self.id) => saveCachedMessagesBatch(chatId, messages, userId),
+    seed: async (messages, chatId = 'a', userId = self.id) => {
+      for (const message of messages) {
+        if (message.isPending || message.isOptimistic || message.isFailed) {
+          await putOfflineQueueEntry(userId, {
+            queueId: message.id, optimisticId: message.id, senderId: userId, chatId,
+            text: message.text, isPending: message.isPending, isFailed: message.isFailed
+          }, message);
+        }
+      }
+      return saveCachedMessagesBatch(chatId, messages, userId);
+    },
     read: (chatId = 'a', userId = self.id) => getCachedMessagesForChat(chatId, userId),
     legacy: (chatId = 'a', userId = self.id) => getCachedMessages(chatId, userId),
     page: (cursor, limit = 30, chatId = 'a', userId = self.id) => getCachedMessagesBeforeTimestamp(chatId, cursor, limit, userId),
@@ -78,6 +89,7 @@ function Harness() {
   const value = { ...ui, ...loader, currentUser, chats, activeChat: chats.find(chat => chat.id === activeChatId),
     setActiveChatId, getChatStatus: () => 'Тестовая история', renderAvatar: () => '👤', wallpaper: 'classic',
     sendMessage: noop, deleteMessage: noop, toggleReaction, typingStatuses: {}, sendTypingStatus: noop,
+    markMessagesAsRead: (chatId, anchor) => controller.readAnchors.push({ chatId, id: anchor.id }),
     retrySendMessage: noop, deleteFailedMessage: noop, isOnline: true, installedStickers: [], createChat: async () => {}, publishStory: async () => {} };
   return <AuthContext.Provider value={{ currentUser }}><E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: null }}><ChatContext.Provider value={value}>
     {dialogs ? <div style={{ width: '100%', height: '100%' }}>

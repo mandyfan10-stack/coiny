@@ -36,7 +36,8 @@ export function createOfflineQueueItem({
   forwardedFrom = null
 }) {
   return {
-    queueId: `queue-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    queueId: optimisticId,
+    queuedAt: Date.now(),
     chatId,
     senderId,
     text,
@@ -45,7 +46,8 @@ export function createOfflineQueueItem({
     optimisticId,
     hasOfflineMedia,
     mediaType,
-    ...(forwardedFrom ? { forwardedFrom } : {}),    isPending: true,
+    ...(forwardedFrom ? { forwardedFrom } : {}),
+    isPending: true,
     isFailed: false
   };
 }

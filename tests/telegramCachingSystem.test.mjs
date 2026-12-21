@@ -117,14 +117,15 @@ test('useChatRealtime immediately updates IndexedDB cache on INSERT, UPDATE, and
   assert.match(useChatRealtimeCode, /saveCachedMessage\(formattedMsg,\s*newMsg\.chat_id,\s*currentUser\.id\)/);
   assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(row\.id/);
-  assert.match(useChatRealtimeCode, /updateCachedMessageFields\(receipt\.message_id/);
+  assert.match(useChatRealtimeCode, /updateCachedMessageFields\(existing\.id,\s*fields\)/);
 });
 
 test('useChatActions writes optimistic and confirmed messages to cache', () => {
   assert.match(useChatActionsCode, /saveCachedMessage\(optimisticMsg,\s*targetChatId,\s*currentUser\.id\)/);
   assert.match(useChatActionsCode, /deleteCachedMessage\(messageId\)/);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*reactions:/);
-  assert.match(useChatActionsCode, /updateCachedMessageFields\(m\.id,\s*\{\s*read:\s*true\s*\}\)/);
+  assert.match(useChatActionsCode, /const fields = \{ readForViewer: true/);
+  assert.match(useChatActionsCode, /updateCachedMessageFields\(message\.id, fields\)/);
 });
 
 test('PrivateStorageImage checks media-cache before hitting Supabase storage and caches result', () => {
@@ -166,7 +167,8 @@ test('useChatLoader preserves older history on SWR merge and supports local pagi
 test('message confirmation updates isOptimistic status in IndexedDB across actions, realtime, and offline sync', () => {
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*isOptimistic:\s*false,\s*isPending:\s*false\s*\}\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(newMsg\.id,\s*\{\s*isOptimistic:\s*false/);
-  assert.match(useOfflineSyncCode, /saveCachedMessage\(\{[\s\S]*?id:\s*data\.id[\s\S]*?isOptimistic:\s*false/);
+  assert.match(useOfflineSyncCode, /const confirmed = \{[\s\S]*?id:\s*data\.id[\s\S]*?isOptimistic:\s*false/);
+  assert.match(useOfflineSyncCode, /settleOfflineQueueEntry\(userId, item, confirmed\)/);
 });
 
 test('ChatArea and Sidebar calculate unread status and divider accurately', () => {

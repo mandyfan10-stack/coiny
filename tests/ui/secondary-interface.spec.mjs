@@ -203,3 +203,43 @@ test('image viewing preserves its reading anchor when earlier messages grow behi
  // Maintaining the same raw scrollTop here would cause an actual visual jump.
  expect(await page.locator('.chat-body').evaluate(node=>node.scrollTop)).toBeGreaterThan(before.top+20);
 });
+
+test('add-member form only applies to its current chat and ignores old responses', async ({ page }) => {
+ await ready(page);
+ await page.evaluate(() => {
+  window.__interfaceTest.setChats(chats => chats.map(chat => chat.id === 'weekend'
+   ? { ...chat, settings: { ...chat.settings, allow_add_members: false } }
+   : chat));
+  window.__interfaceTest.openInfo();
+ });
+ const trigger = page.getByRole('button', { name: 'Добавить', exact: true });
+ const username = page.getByPlaceholder('Введите @username...');
+ const info = page.locator('.chat-info.open');
+ await expect(info).toBeVisible();
+
+ await trigger.click();
+ await username.fill('@from_first_chat');
+ await info.getByRole('button', { name: 'ОК', exact: true }).click();
+ await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.at(-1)))
+  .toEqual({ kind: 'addMember', chatId: 'design', username: 'from_first_chat' });
+
+ await page.evaluate(() => window.__interfaceTest.select('weekend'));
+ await expect(info).toContainText('Планы на выходные');
+ await expect(trigger).toHaveCount(0);
+ await expect(username).toHaveCount(0);
+
+ await page.evaluate(() => window.__interfaceTest.select('team'));
+ await expect(info).toContainText('Команда Coiny');
+ await trigger.click();
+ await expect(username).toHaveValue('');
+ await username.fill('@second_chat_draft');
+ await page.evaluate(() => window.__interfaceTest.respondToMemberRequest({ error: 'Ошибка из прошлого чата' }));
+ await expect(username).toHaveValue('@second_chat_draft');
+ await expect(info.getByRole('alert')).toHaveCount(0);
+
+ await info.getByRole('button', { name: 'ОК', exact: true }).click();
+ await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.at(-1)))
+  .toEqual({ kind: 'addMember', chatId: 'team', username: 'second_chat_draft' });
+ await page.evaluate(() => window.__interfaceTest.respondToMemberRequest({ success: true }));
+ await expect(username).toHaveCount(0);
+});

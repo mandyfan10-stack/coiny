@@ -275,3 +275,62 @@ test('late history and cache cannot undo an edit received while loading', async 
   await expect(page.getByText(stale.text, { exact: true })).toHaveCount(0);
   await expect.poll(() => page.evaluate(async () => (await window.__messengerTest.cache.read())[0]?.text)).toBe(edited.text);
 });
+
+test('reconnect reconciles a multi-page gap, message edits and deletions', async ({ page }) => {
+  await openChat(page);
+  const old = message('old', 'Старое сообщение');
+  const edited = message('edited', 'Старый текст', 1);
+  const deleted = message('deleted', 'Удалённое между подключениями', 2);
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', [old, edited, deleted]);
+  await expect.poll(async () => (await state(page)).chats[0].messages.length).toBe(3);
+
+  await page.evaluate(() => { void window.__messengerTest.load('a', { reconcile: true }); });
+  const missed = Array.from({ length: 100 }, (_, index) => message(`missed-${index}`, `Во время обрыва ${index}`, index + 4));
+  await complete(page, 'network', 'a', missed);
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.find(request => !request.done && request.kind === 'network')?.cursor?.id)).toBe('missed-0');
+  await complete(page, 'network', 'a', [old, { ...edited, text: 'Новый текст', editedAt: '2026-10-06T14:00:00Z' }]);
+  await expect.poll(async () => (await state(page)).chats[0].messages.length).toBe(102);
+  const messages = (await state(page)).chats[0].messages;
+  expect(messages.find(item => item.id === 'edited')?.text).toBe('Новый текст');
+  expect(messages.some(item => item.id === 'deleted')).toBe(false);
+  expect(messages.at(-1)?.id).toBe('missed-99');
+});
+
+test('a focused chat marks an incoming row only after it enters the viewport', async ({ page }) => {
+  await openChat(page);
+  const history = Array.from({ length: 60 }, (_, index) => ({
+    ...message(`history-${index}`, `Строка ${index}\n` + 'Текст сообщения\n'.repeat(4), index),
+    readForViewer: true
+  }));
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', history);
+  const body = page.locator('.chat-body');
+  await expect(body.locator('.message-row')).toHaveCount(history.length);
+  await body.dispatchEvent('wheel', { deltaY: -1200 });
+  await body.evaluate(node => { node.scrollTop = 500; });
+  await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(500);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram_chat_scroll_a') || '{}').scrollTop)).toBe(500);
+  expect(await page.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')).toBe(true);
+
+  const visibleId = await body.evaluate(node => {
+    const { top } = node.getBoundingClientRect();
+    return [...node.querySelectorAll('.message-row')].find(row => {
+      const rowTop = row.getBoundingClientRect().top;
+      return rowTop > top + 50 && rowTop < top + 220;
+    })?.dataset.messageId;
+  });
+  expect(visibleId).toBeTruthy();
+  const incoming = { ...message('arriving', 'Новое непрочитанное', 61), read: false, readForViewer: false };
+  const rows = history.map(row => row.id === visibleId ? { ...row, read: false, readForViewer: false } : row);
+  await page.evaluate(rows => window.__messengerTest.replaceMessages('a', rows), [...rows, incoming]);
+  const unread = body.locator('[data-message-id="arriving"]');
+  await expect(unread).not.toBeInViewport();
+  await expect.poll(() => page.evaluate(() => [...new Set(window.__messengerTest.readAnchors.map(anchor => anchor.id))]))
+    .toEqual([visibleId]);
+
+  await body.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(unread).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.readAnchors.at(-1)))
+    .toEqual({ chatId: 'a', id: 'arriving' });
+});

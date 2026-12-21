@@ -2,8 +2,9 @@
 
 Call invitations use the existing private, chat-scoped Supabase Realtime
 channels. E2EE v2 broadcasts still pass through `secureCallChannel` and MLS;
-each retry creates a fresh encrypted event. No backend API or schema changes
-are required.
+each retry creates a fresh encrypted event. Invitations need no backend API
+change. The group media roster needs the narrow Presence policies described
+below.
 
 A new outgoing call has a random `callId` and a 60-second deadline. While
 waiting for the intended recipients, the sender retries every 1.5 seconds,
@@ -18,9 +19,12 @@ An incoming invitation never resets an active call. Expired or cancelled
 invitations are ignored. Cancellation is checked again after asynchronous
 encryption so a pending worker operation cannot ring the peer after hangup.
 Accept/reject events carry the call ID and are checked against the current
-chat/call/peer. Older clients without call IDs retain their existing behavior;
-new senders retry until answer/termination/deadline if an old receiver cannot
-send the new receipt.
+chat/call/peer. Only the inviting side broadcasts expiration. A ringing device
+can expire locally without interrupting an answered call; acceptance and its
+receipt dismiss the other devices for the same recipient. A rejected or expired
+invitation cannot end an already accepted personal call. Explicit hangup and
+microphone failure remain terminal. Older clients without the acceptance
+receipt are supported until the retry deadline.
 
 Each v2 channel instance binds a random stream ID into its encrypted signal.
 Replay windows remain bounded per sender device and compare stream ID plus
@@ -44,7 +48,13 @@ peer connections. Account changes, confirmed removal of the active chat or
 membership, and hangup stop media. A terminal encrypted hangup gets at most
 three seconds to leave its subscribed channel after local media stops.
 Late microphone, camera and screen permission results are stopped when their
-call lifetime has ended.
+call lifetime has ended. If microphone capture is unavailable or denied, both
+sides of a personal call get a terminal event and an explanation. The desktop
+app asks for native microphone/camera consent from its trusted main document;
+screen sharing continues to use the separate gesture and source picker.
+A missing or rejected initial media subscription exposes Retry within 12
+seconds. Retry recreates the initial transport, while a later signaling outage
+does not interrupt working RTP.
 
 Each connection has one `callPeerSession` controller. SDP, camera changes and
 ICE recovery share a serialized queue, bounded retries, negotiation IDs and
@@ -67,6 +77,10 @@ even if their client keeps signaling. Current membership also gates queued
 negotiation and encrypted sends; healthy remaining participants stay connected.
 
 Group presence, joins and media signals carry the sender's call session ID.
+Apply `20261221000002_group_call_media_presence.sql` before verifying the
+group roster against a hosted backend; that migration permits Presence only
+for group members on the private media topic. The Dashboard fallback is
+`supabase/realtime_call_policies.sql`.
 An ended session cannot recreate a connection through delayed SDP, ICE or
 presence updates. A fresh session can rejoin while other members retain their
 media paths. Legacy clients without a session ID retain a compatibility path.

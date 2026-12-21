@@ -17,6 +17,7 @@ export interface ChatMessage {
   media?: string | null;
   replyTo?: MessageId | null;
   read?: boolean;
+  readForViewer?: boolean;
   reads?: ProfileId[];
   reactions?: MessageReaction[];
   timestamp: Date | string;
@@ -35,6 +36,7 @@ export interface ChatMessage {
 
 export interface OfflineQueueItem {
   queueId: string;
+  queuedAt?: number;
   chatId: string;
   senderId: ProfileId;
   text: string;

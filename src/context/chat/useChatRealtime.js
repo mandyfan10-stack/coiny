@@ -10,6 +10,8 @@ import { decodeMessageContent, preferMessageBody } from '../../utils/messageCont
 import { decryptMessageFields, resolveSharedKey } from './decryptHelpers';
 import { playSound } from '../../utils/sounds';
 import { showIncomingNotification } from '../../services/notificationService';
+import { isUnreadIncoming } from '../../utils/chatReadState.js';
+import { compareMessages } from '../../utils/messageCursor.ts';
 import {
   saveCachedMessage,
   deleteCachedMessage,
@@ -26,7 +28,7 @@ export function useChatRealtime({
   setChats,
   fetchChats,
   fetchStories,
-  markMessagesAsRead,
+  loadActiveChatMessages,
   setSharedKeysCache,
   e2eePrivateKeyRef,
   sharedKeysCacheRef,
@@ -54,17 +56,70 @@ export function useChatRealtime({
     let disposed = false;
     if (dataService.isLive()) {
       if (currentUser) {
+        let refreshTimer;
+        let refreshRunning = false;
+        let refreshAgain = false;
+        let unreadTimer;
+        let subscribed = false;
+        let lastRefresh = 0;
+        const viewerReceipts = new Set();
+        const queueUnreadRefresh = () => {
+          window.clearTimeout(unreadTimer);
+          unreadTimer = window.setTimeout(async () => {
+            if (disposed || !navigator.onLine) return;
+            try {
+              const counts = await dataService.fetchUnreadChatCounts(chatsRef.current.map((chat) => chat.id));
+              if (disposed || !counts) return;
+              setChats((previous) => previous.map((chat) => counts.has(chat.id)
+                ? { ...chat, unread_count: counts.get(chat.id) } : chat));
+            } catch (error) {
+              console.error('Failed to refresh unread counts:', error);
+            }
+          }, 300);
+        };
+        const refreshAfterGap = async () => {
+          if (disposed || !navigator.onLine) return;
+          if (refreshRunning) { refreshAgain = true; return; }
+          refreshRunning = true;
+          try {
+            await fetchChats({ prewarm: false });
+            if (disposed) return;
+            const active = activeChatIdRef.current;
+            if (active) await loadActiveChatMessages(active, { reconcile: true });
+            lastRefresh = Date.now();
+          } finally {
+            refreshRunning = false;
+            if (refreshAgain && !disposed) {
+              refreshAgain = false;
+              queueRefresh();
+            }
+          }
+        };
+        // Coalesce a reconnect + online/visible events, and also reconcile the
+        // small window between the initial fetch and Realtime subscription.
+        const queueRefresh = () => {
+          window.clearTimeout(refreshTimer);
+          refreshTimer = window.setTimeout(() => { void refreshAfterGap(); }, 120);
+        };
+        const onVisible = () => {
+          if (document.visibilityState === 'visible' && Date.now() - lastRefresh > 2000) queueRefresh();
+        };
+        window.addEventListener('online', queueRefresh);
+        document.addEventListener('visibilitychange', onVisible);
+
         const msgChannel = supabase
           .channel('db-messages')
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
             const newMsg = payload.new;
 
             const isMe = newMsg.sender_id === currentUser.id;
-            if (!isMe) {
+            const knownChat = chatsRef.current.find((chat) => chat.id === newMsg.chat_id);
+            if (!knownChat) {
+              queueRefresh();
+              return;
+            }
+            if (!isMe && currentUser?.notificationsEnabled !== false && knownChat.notifications !== false) {
               playSound('incoming');
-              if (newMsg.chat_id === activeChatIdRef.current) {
-                markMessagesAsRead(newMsg.chat_id);
-              }
             }
 
             let decryptedText = newMsg.text;
@@ -136,6 +191,7 @@ export function useChatRealtime({
                 // Preserve local read receipts already applied via message_reads realtime
                 read: chat.messages.find((m) => m.id === newMsg.id)?.read || newMsg.read,
                 reads: chat.messages.find((m) => m.id === newMsg.id)?.reads,
+                readForViewer: Boolean(viewerReceipts.has(newMsg.id) || chat.messages.find((m) => m.id === newMsg.id)?.readForViewer),
                 reactions: newMsg.reactions || [],
                 createdAt: newMsg.created_at,
                 editedAt: newMsg.edited_at,
@@ -156,6 +212,7 @@ export function useChatRealtime({
                   isPending: false,
                   read: formattedMsg.read,
                   reads: formattedMsg.reads,
+                  readForViewer: formattedMsg.readForViewer,
                   createdAt: newMsg.created_at,
                   timestampIso: formattedMsg.timestamp.toISOString()
                 });
@@ -171,7 +228,8 @@ export function useChatRealtime({
                           ? m.media
                           : formattedMsg.media,
                         read: m.read || formattedMsg.read,
-                        reads: m.reads || formattedMsg.reads
+                        reads: m.reads || formattedMsg.reads,
+                        readForViewer: m.readForViewer || formattedMsg.readForViewer
                       })
                     : m
                 ));
@@ -183,11 +241,9 @@ export function useChatRealtime({
               if (!isMe && currentUser?.notificationsEnabled !== false && chat.notifications !== false) {
                 try {
                   showIncomingNotification({
-                    title: chat.type === 'personal' ? senderName : `${senderName} (${chat.name})`,
-                    body: formattedMsg.text || (formattedMsg.media ? 'Вложение' : 'Новое сообщение'),
-                    tag: chat.id,
+                    data: { chatId: chat.id, ownerId: currentUser.id, messageId: newMsg.id },
                     onClick: () => {
-                      if (typeof setActiveChatId === 'function') {
+                      if (!disposed && typeof setActiveChatId === 'function') {
                         setActiveChatId(chat.id);
                       }
                     }
@@ -203,7 +259,9 @@ export function useChatRealtime({
                 if (c.id === newMsg.chat_id) {
                   return {
                     ...c,
-                    messages: [...c.messages, formattedMsg]
+                    unread_count: typeof c.unread_count === 'number' && isUnreadIncoming(formattedMsg, currentUser.id)
+                      ? c.unread_count + 1 : c.unread_count,
+                    messages: [...c.messages, formattedMsg].sort(compareMessages)
                   };
                 }
                 return c;
@@ -211,12 +269,17 @@ export function useChatRealtime({
             });
           })
           .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (payload) => {
+            if (disposed) return;
             const deletedMsgId = payload.old.id;
             deleteCachedMessage(deletedMsgId);
-            setChats((prevChats) => prevChats.map((c) => ({
-              ...c,
-              messages: c.messages.filter((m) => m.id !== deletedMsgId)
-            })));
+            setChats((prevChats) => prevChats.map((chat) => {
+              const removed = chat.messages.find((message) => message.id === deletedMsgId);
+              if (!removed) return chat;
+              const unread_count = typeof chat.unread_count === 'number' && isUnreadIncoming(removed, currentUser.id)
+                ? Math.max(0, chat.unread_count - 1) : chat.unread_count;
+              return { ...chat, unread_count, messages: chat.messages.filter((message) => message.id !== deletedMsgId) };
+            }));
+            queueUnreadRefresh();
           })
           .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
             const row = payload.new;
@@ -229,7 +292,7 @@ export function useChatRealtime({
             setChats(previous => previous.map(item => item.id === row.chat_id ? { ...item,
               messages: item.messages.map(message => {
                 if (message.id !== row.id) return message;
-                const updated = { ...message, read: message.read || row.read, reactions: row.reactions || [] };
+                const updated = { ...message, replyTo: row.reply_to ?? null, read: message.read || row.read, reactions: row.reactions || [] };
                 updateCachedMessageFields(row.id, updated);
                 return updated;
               }) } : item));
@@ -251,38 +314,51 @@ export function useChatRealtime({
             }
           })
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'message_reads' }, (payload) => {
+            if (disposed) return;
             const receipt = payload.new;
-            updateCachedMessageFields(receipt.message_id, { read: true });
-            setChats((prevChats) => prevChats.map((chat) => ({
-              ...chat,
-              messages: chat.messages.map((message) => (
-                message.id === receipt.message_id
-                  ? {
-                      ...message,
-                      read: true,
-                      reads: [...new Set([...(message.reads || []), receipt.profile_id])]
-                    }
-                  : message
-              ))
-            })));
+            const isViewer = receipt.profile_id === currentUser.id;
+            if (isViewer) {
+              viewerReceipts.add(receipt.message_id);
+              if (viewerReceipts.size > 500) viewerReceipts.delete(viewerReceipts.values().next().value);
+              queueUnreadRefresh();
+            }
+            setChats((prevChats) => prevChats.map((chat) => {
+              const existing = chat.messages.find((message) => message.id === receipt.message_id);
+              if (!existing) return chat;
+              const unread_count = typeof chat.unread_count === 'number' && isViewer && isUnreadIncoming(existing, currentUser.id)
+                ? Math.max(0, chat.unread_count - 1) : chat.unread_count;
+              const fields = {
+                read: true, reads: [...new Set([...(existing.reads || []), receipt.profile_id])],
+                ...(isViewer ? { readForViewer: true } : {})
+              };
+              updateCachedMessageFields(existing.id, fields);
+              return { ...chat, unread_count,
+                messages: chat.messages.map((message) => message.id === existing.id ? { ...message, ...fields } : message)
+              };
+            }));
           })
-          .subscribe();
+          .subscribe((status) => {
+            if (disposed) return;
+            if (status === 'SUBSCRIBED' && !subscribed) queueRefresh();
+            subscribed = status === 'SUBSCRIBED';
+          });
 
-        let memberRefreshTimer = 0;
         const memberChannel = supabase
           .channel('db-members')
           .on('postgres_changes', {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'chat_members',
+            event: 'INSERT', schema: 'public', table: 'chat_members',
             filter: `profile_id=eq.${currentUser.id}`
-          }, () => {
-            window.clearTimeout(memberRefreshTimer);
-            memberRefreshTimer = window.setTimeout(() => {
-              fetchChats();
-            }, 250);
+          }, queueRefresh)
+          .on('postgres_changes', {
+            event: 'DELETE', schema: 'public', table: 'chat_members'
+          }, (payload) => {
+            // DELETE events cannot be filtered by Supabase. Reconcile only an
+            // identifier already in this session's visible chat list.
+            const known = chatsRef.current.some((chat) => chat.id === payload.old?.chat_id);
+            if (known) queueRefresh();
           })
           .subscribe();
+
 
         const presenceChannel = supabase.channel('online-users', {
           config: {
@@ -381,7 +457,10 @@ export function useChatRealtime({
 
         return () => {
           disposed = true;
-          window.clearTimeout(memberRefreshTimer);
+          window.clearTimeout(refreshTimer);
+          window.clearTimeout(unreadTimer);
+          window.removeEventListener('online', queueRefresh);
+          document.removeEventListener('visibilitychange', onVisible);
           for (const timeout of Object.values(typingTimeoutsRef.current)) clearTimeout(timeout);
           typingTimeoutsRef.current = {};
           msgChannel.unsubscribe();
@@ -399,7 +478,7 @@ export function useChatRealtime({
     realtimeChatIds,
     fetchChats,
     fetchStories,
-    markMessagesAsRead,
+    loadActiveChatMessages,
     setSharedKeysCache,
     setChats,
     setOnlineUsers,

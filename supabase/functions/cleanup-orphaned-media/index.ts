@@ -63,29 +63,40 @@ Deno.serve(async (request: Request) => {
   const { data: allowed, error: authError } = await supabase.rpc("verify_media_cleanup_secret", { p_secret: candidateSecret });
   if (authError || allowed !== true) return new Response("Forbidden", { status: 403 });
 
-  let dryRun = false;
+  let apply = false;
   try {
     const body = (await request.text()).trim();
     if (body) {
       const options = JSON.parse(body);
       if (!options || typeof options !== 'object' || Array.isArray(options)
-        || ('dryRun' in options && typeof options.dryRun !== 'boolean')) {
-        return Response.json({ error: 'dryRun must be a boolean.' }, { status: 400 });
+        || ('dryRun' in options && typeof options.dryRun !== 'boolean')
+        || ('apply' in options && typeof options.apply !== 'boolean')
+        || (options.dryRun === true && options.apply === true)) {
+        return Response.json({ error: 'Use either dryRun or apply as a boolean, not both in one request.' }, { status: 400 });
       }
-      dryRun = options.dryRun === true;
+      apply = options.apply === true;
     }
   } catch {
     return Response.json({ error: 'Invalid cleanup options.' }, { status: 400 });
   }
+
+  if (apply && Deno.env.get('COINY_MEDIA_CLEANUP_ENABLE_APPLY') !== 'true') {
+    return Response.json({ error: 'Media deletion is disabled in this environment.' }, { status: 409 });
+  }
+  const dryRun = !apply;
 
   // Every scan finishes before the first remove call. Any error, repeated page
   // or safety limit aborts the whole run; an incomplete reference set must
   // never be used to authorize deletion. Continue past short pages because a
   // project's Data API row cap can be lower than the requested page size.
   let scannedRows = 0;
+  let scanLimitExceeded = false;
   const accountForRows = (count: number) => {
     scannedRows += count;
-    if (scannedRows > MAX_SCAN_ROWS) throw new Error('Cleanup scan limit exceeded');
+    if (scannedRows > MAX_SCAN_ROWS) {
+      scanLimitExceeded = true;
+      throw new Error('Cleanup scan limit exceeded');
+    }
   };
   const readAll = async (table: string, columns: string) => {
     const rows: Array<Record<string, unknown> & { id: string }> = [];
@@ -231,6 +242,11 @@ Deno.serve(async (request: Request) => {
       }
     });
   } catch (error) {
+    if (scanLimitExceeded) {
+      console.warn('media cleanup scan limit reached', { scannedRows, maximum: MAX_SCAN_ROWS, dryRun });
+      return Response.json({ error: 'Cleanup scan limit reached. No files were removed.',
+        completeScan: false, code: 'scan_limit' }, { status: 503 });
+    }
     console.error("media cleanup failed", error);
     return Response.json({ error: "Cleanup failed safely; no further files were removed." }, { status: 500 });
   }

@@ -245,10 +245,23 @@ export function useCallSignaling({
         .on('broadcast', { event: 'call-accepted' }, (payload) => {
           if (accountRef.current !== currentUserId || !globalSignalingChannelRef.current.includes(signalingChannel)) return;
           const { responderId, callId, targetId } = payload.payload || {};
-          if (targetId && targetId !== currentUserId) return;
           const chatRecord = chatsRef.current.find((candidate) => candidate.id === chat.id);
-          if (!chatRecord?.members?.some((member) => member.id === responderId) || responderId === currentUserId) return;
+          if (!chatRecord?.members?.some((member) => member.id === responderId)) return;
           const active = callStateRef.current;
+          if (responderId === currentUserId) {
+            // The same account can have the invitation on another device. Only
+            // the accepting device should remain in this incoming call.
+            if (!callId || !targetId || targetId === currentUserId
+              || !chatRecord.members.some(member => member.id === targetId)) return;
+            endedInvitationsRef.current.set(callId, Date.now() + 60_000);
+            if (active?.status === 'incoming' && active.chatId === chat.id && active.callId === callId
+              && active.otherUserId === targetId && !pendingSignalingMessagesRef.current.get(chat.id)?.some(item =>
+                item.event === 'call-accepted' && item.payload.callId === callId && acceptedIsCurrent(chat.id, item.payload))) {
+              onRemoteEndRef.current?.({ callId });
+            }
+            return;
+          }
+          if (targetId && targetId !== currentUserId) return;
           if (active?.chatId !== chat.id || (callId && active.callId !== callId)
             || !['calling', 'connected'].includes(active.status)
             || (active.otherUserId && active.otherUserId !== responderId)) return;
@@ -266,33 +279,49 @@ export function useCallSignaling({
           const member = chatsRef.current.find(item => item.id === chat.id)?.members?.some(item => item.id === payload.senderId);
           if (!member || payload.senderId === currentUserId) return;
           const pending = pendingSignalingMessagesRef.current.get(chat.id) || [];
+          const active = callStateRef.current;
+          const isAcceptingHere = pending.some(item => item.event === 'call-accepted'
+            && item.payload.callId === payload.callId
+            && (!item.payload.targetId || item.payload.targetId === payload.senderId));
           for (const item of pending) {
             if (item.event === 'call-accepted' && item.payload.callId === payload.callId
               && (!item.payload.targetId || item.payload.targetId === payload.senderId)) item.expiresAt = 0;
           }
+          if (payload.callId) endedInvitationsRef.current.set(payload.callId, Date.now() + 60_000);
+          if (!isAcceptingHere && payload.callId && active?.status === 'incoming'
+            && active.chatId === chat.id && active.callId === payload.callId
+            && active.otherUserId === payload.senderId) onRemoteEndRef.current?.({ callId: payload.callId });
         })
         .on('broadcast', { event: 'call-rejected' }, ({ payload }) => {
           if (accountRef.current !== currentUserId || !globalSignalingChannelRef.current.includes(signalingChannel)) return;
-          const { callId, senderId, callerId } = payload || {};
+          const { callId, senderId, callerId, reason } = payload || {};
           const chatRecord = chatsRef.current.find((candidate) => candidate.id === chat.id);
-          if (senderId && (!chatRecord?.members?.some((member) => member.id === senderId) || senderId === currentUserId)) return;
-          if (chatRecord?.type === 'group') {
+          if (!callId || !senderId || !chatRecord?.members?.some(member => member.id === senderId)
+            || senderId === currentUserId) return;
+          const active = callStateRef.current;
+          // An invitee's stale ring timeout/decline cannot close an accepted
+          // call. The original caller's explicit expiry is different: our
+          // acceptance may never have reached them, even though we started media.
+          const callerExpired = reason === 'timeout' && !active?.isOutgoing
+            && senderId === active?.otherUserId && callerId === senderId;
+          if (chatRecord.type !== 'group' && active?.status === 'connected'
+            && ((reason === 'timeout' && !callerExpired) || reason === 'declined' || (!reason && !callerId))) return;
+          if (chatRecord.type === 'group') {
             invitationDeliveryRef.current.acknowledge(chat.id, callId, senderId);
             // The inviter can cancel outstanding ringing. Another invitee's
             // decline only acknowledges that person's invitation delivery.
             if (callId && callerId === senderId) endedInvitationsRef.current.set(callId, Date.now() + 60_000);
           } else if (callId) endedInvitationsRef.current.set(callId, Date.now() + 60_000);
-          const active = callStateRef.current;
-          if (active?.chatId !== chat.id || (callId && active.callId !== callId)
-            || (senderId && active.otherUserId && senderId !== active.otherUserId)) return;
+          if (active?.chatId !== chat.id || active.callId !== callId || !BUSY_CALL_STATUSES.has(active.status)
+            || (active.otherUserId && senderId !== active.otherUserId)) return;
           // Declining one invitation is not ending the group's conversation.
           // Actual participants leave via the existing media-channel hangup.
-          if (chatRecord?.type === 'group' && active.status === 'connected') return;
+          if (chatRecord.type === 'group' && active.status === 'connected') return;
           if (callId) endedInvitationsRef.current.set(callId, Date.now() + 60_000);
           invitationDeliveryRef.current.stop();
           // Full teardown via shared end path (C4), not status-only reset.
           if (typeof onRemoteEndRef.current === 'function') {
-            onRemoteEndRef.current();
+            onRemoteEndRef.current({ callId, reason });
           } else {
             setCallState((prev) => ((prev.status === 'calling' || prev.status === 'connected')
               ? { ...prev, status: 'ended' }

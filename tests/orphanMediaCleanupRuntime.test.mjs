@@ -17,7 +17,7 @@ const object = (bucket, path, created_at = old) => ({ bucket, path, created_at }
 const messagePath = id => `${chat}/${user}/msg_${id}.jpg`;
 
 function fixture({ tables = {}, files = [], rowCap = 500, storageCap = 500,
-  failTable, repeatTable, nullTable, failBucket, authorized = true } = {}) {
+  failTable, repeatTable, nullTable, failBucket, authorized = true, allowApply = true } = {}) {
   const removed = [];
   const queries = [];
   const listCalls = [];
@@ -72,8 +72,8 @@ function fixture({ tables = {}, files = [], rowCap = 500, storageCap = 500,
   };
   vm.runInNewContext(compiled, {
     createClient: () => client,
-    Deno: { env: { get: () => 'synthetic-only' }, serve: callback => { handler = callback; } },
-    Response, console: { error() {} }
+    Deno: { env: { get: name => name === 'COINY_MEDIA_CLEANUP_ENABLE_APPLY' ? String(allowApply) : 'synthetic-only' }, serve: callback => { handler = callback; } },
+    Response, console: { error() {}, warn() {} }
   });
   return { removed, queries, listCalls, async run(options) {
     const response = await handler(new Request('https://synthetic.invalid', {
@@ -145,18 +145,18 @@ test('scans beyond 1000 references with short API pages and short storage pages 
   assert.deepEqual(runtime.removed, []);
 });
 
-test('dryRun reports genuine candidates without deleting; default cron invocation removes only proven old orphans', async () => {
+test('default dry-run reports candidates; explicit apply only removes proven old orphans', async () => {
   const files = [object('avatars', `${user}/unused.webp`), object('avatars', `${user}/new.webp`, recent),
     object('chat-attachments', messagePath(uuid(40))), object('chat-attachments', messagePath(uuid(41)), recent)];
   const runtime = fixture({ files });
-  const dry = await runtime.run({ dryRun: true });
+  const dry = await runtime.run();
   assert.equal(dry.status, 200);
   assert.equal(dry.result.dryRun, true);
   assert.equal(dry.result.candidates.chatAttachments, 1);
   assert.equal(dry.result.candidates.avatars, 1);
   assert.ok(Object.values(dry.result.deleted).every(value => value === 0));
   assert.deepEqual(runtime.removed, []);
-  const live = await runtime.run();
+  const live = await runtime.run({ apply: true });
   assert.equal(live.status, 200);
   assert.equal(live.result.dryRun, false);
   assert.deepEqual(runtime.removed, [
@@ -170,7 +170,7 @@ test('all reference/storage scans finish before deletion; incomplete, failed or 
   for (const failure of [{ failTable: 'profiles' }, { repeatTable: 'profiles' }, { nullTable: 'profiles' }, { failBucket: 'banners' }]) {
     const runtime = fixture({ tables: { profiles }, rowCap: 1,
       files: [object('chat-attachments', messagePath(uuid(52))), object('avatars', `${user}/unused.webp`)], ...failure });
-    const { status } = await runtime.run();
+    const { status } = await runtime.run({ apply: true });
     assert.equal(status, 500, JSON.stringify(failure));
     assert.deepEqual(runtime.removed, [], JSON.stringify(failure));
   }
@@ -196,5 +196,12 @@ test('owner-published avatars in chat attachments and canonical dedicated media 
   assert.equal(status, 200);
   assert.equal(result.candidates.chatAttachments, 0);
   assert.equal(result.candidates.banners, 0);
+  assert.deepEqual(runtime.removed, []);
+});
+
+test('an environment without apply opt-in remains read-only', async () => {
+  const runtime = fixture({ allowApply: false, files: [object('avatars', `${user}/unused.webp`)] });
+  assert.equal((await runtime.run()).result.dryRun, true);
+  assert.equal((await runtime.run({ apply: true })).status, 409);
   assert.deepEqual(runtime.removed, []);
 });

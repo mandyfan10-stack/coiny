@@ -1,21 +1,44 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { dataService } from '../../services/dataLayer';
-import {
-  loadOfflineQueue,
-  saveOfflineQueue,
-  processOfflineQueueItem,
-  isNetworkError
-} from '../../services/offlineQueue';
-import {
-  deleteOfflineAttachment,
-  saveCachedMessage,
-  deleteCachedMessage
-} from '../../utils/indexedDbHelper';
+import { loadOfflineQueue, processOfflineQueueItem, isNetworkError } from '../../services/offlineQueue';
+import { getOfflineQueueEntry, putOfflineQueueEntry, readCachedOutboxConfirmation, settleOfflineQueueEntry } from '../../utils/indexedDbHelper';
 import { revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
+import { compareMessages } from '../../utils/messageCursor.ts';
 
-/**
- * Offline queue state and sync when the client comes back online.
- */
+const QUEUE_CHANGE_KEY = 'coiny-offline-queue-change';
+
+function withQueueEntryLock(userId, queueId, callback) {
+  if (typeof navigator.locks?.request === 'function') {
+    return navigator.locks.request(`coiny-offline:${userId}:${queueId}`, callback);
+  }
+  // Message IDs and attachment paths are already idempotent on the server.
+  // Browsers without Web Locks still re-read the item before changing it.
+  return callback();
+}
+
+function signalQueueChange() {
+  try { localStorage.setItem(QUEUE_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage disabled */ }
+}
+
+function applyQueueStatus(chats, chatId, optimisticId, nextMessage) {
+  return chats.map((chat) => {
+    if (chat.id !== chatId) return chat;
+    const message = chat.messages.find((item) => item.id === optimisticId);
+    if (!message) return nextMessage && !nextMessage.isOptimistic
+      ? { ...chat, messages: [...chat.messages, nextMessage].sort(compareMessages) }
+      : chat;
+    // Do not turn a realtime-confirmed row back into a pending/failed bubble.
+    if (!message.isPending && !message.isOptimistic && !message.isFailed) return chat;
+    return {
+      ...chat,
+      messages: nextMessage
+        ? chat.messages.map((item) => item.id === optimisticId ? { ...item, ...nextMessage } : item)
+        : chat.messages.filter((item) => item.id !== optimisticId)
+    };
+  });
+}
+
+/** An encrypted durable outbox. The in-memory array is a view, not a save payload. */
 export function useOfflineSync({
   currentUser,
   chats,
@@ -26,286 +49,249 @@ export function useOfflineSync({
 }) {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [offlineQueue, setOfflineQueue] = useState([]);
-  const [queueLoaded, setQueueLoaded] = useState(false);
   const [queueOwnerId, setQueueOwnerId] = useState(null);
-  const offlineQueueRef = useRef([]);
+  const queueRef = useRef([]);
   const chatsRef = useRef(chats);
-  const currentUserRef = useRef(currentUser);
-  const syncPromiseRef = useRef(null);
-  const syncRequestedRef = useRef(false);
+  const userRef = useRef(currentUser);
+  const syncRef = useRef(null);
+  const runAgainRef = useRef(false);
+  const latestSyncRef = useRef(null);
   const mountedRef = useRef(true);
-  const sessionRef = useRef({ userId: currentUser?.id ?? null, generation: 0 });
-
-  chatsRef.current = chats;
-  currentUserRef.current = currentUser;
-  const renderedUserId = currentUser?.id ?? null;
-  if (sessionRef.current.userId !== renderedUserId) {
-    sessionRef.current = {
-      userId: renderedUserId,
-      generation: sessionRef.current.generation + 1
-    };
-    offlineQueueRef.current = [];
+  const queueVersion = useRef(0);
+  const sessionRef = useRef({ userId: currentUser?.id ?? null });
+  const userId = currentUser?.id ?? null;
+  if (sessionRef.current.userId !== userId) {
+    sessionRef.current = { userId };
+    queueRef.current = [];
   }
+  const session = sessionRef.current;
+  chatsRef.current = chats;
+  userRef.current = currentUser;
+  const isCurrentSession = useCallback(() => mountedRef.current && sessionRef.current === session, [session]);
 
-  const updateOfflineQueue = useCallback((updater) => {
-    const next = typeof updater === 'function'
-      ? updater(offlineQueueRef.current)
-      : updater;
-    offlineQueueRef.current = next;
-    setOfflineQueue(next);
-  }, []);
+  const updateQueue = useCallback((updater) => {
+    if (!isCurrentSession()) return;
+    queueVersion.current += 1;
+    queueRef.current = updater(queueRef.current);
+    setOfflineQueue(queueRef.current);
+  }, [isCurrentSession]);
+
+  const refreshQueue = useCallback(async () => {
+    if (!userId || !isCurrentSession()) return;
+    const version = queueVersion.current;
+    try {
+      const entries = await loadOfflineQueue(userId);
+      if (!isCurrentSession()) return;
+      if (version !== queueVersion.current) return refreshQueue();
+      const previous = queueRef.current;
+      const byId = new Map(entries.map((item) => [item.queueId, item]));
+      const confirmed = new Map(await Promise.all(previous
+        .filter((item) => !byId.has(item.queueId))
+        .map(async (item) => [item.queueId, await readCachedOutboxConfirmation(userId, item)])));
+      if (!isCurrentSession()) return;
+      if (version !== queueVersion.current) return refreshQueue();
+      setChats((oldChats) => {
+        if (!isCurrentSession()) return oldChats;
+        return previous.reduce((nextChats, item) => {
+          const persisted = byId.get(item.queueId);
+          if (!persisted) return applyQueueStatus(nextChats, item.chatId, item.optimisticId, confirmed.get(item.queueId));
+          if (persisted.isFailed === item.isFailed) return nextChats;
+          return applyQueueStatus(nextChats, item.chatId, item.optimisticId, {
+            isFailed: Boolean(persisted.isFailed), isPending: !persisted.isFailed, isOptimistic: true
+          });
+        }, oldChats);
+      });
+      updateQueue(() => entries);
+    } catch (error) {
+      console.error('Failed to load encrypted offline queue:', error);
+    }
+  }, [userId, isCurrentSession, setChats, updateQueue]);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      sessionRef.current = {
-        ...sessionRef.current,
-        generation: sessionRef.current.generation + 1
-      };
-    };
+    return () => { mountedRef.current = false; };
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const userId = currentUser?.id ?? null;
-    setQueueLoaded(false);
+    updateQueue(() => []);
     setQueueOwnerId(null);
-    updateOfflineQueue([]);
-    if (!userId) {
-      setQueueLoaded(true);
-      return () => { active = false; };
-    }
-    loadOfflineQueue(userId)
-      .then((queue) => {
-        if (active) {
-          updateOfflineQueue((current) => {
-            const currentIds = new Set(current.map((item) => item.queueId));
-            return [...queue.filter((item) => !currentIds.has(item.queueId)), ...current];
-          });
-        }
-      })
-      .catch((error) => console.error('Failed to load encrypted offline queue:', error))
-      .finally(() => {
-        if (active) {
-          setQueueOwnerId(userId);
-          setQueueLoaded(true);
-        }
-      });
-    return () => { active = false; };
-  }, [currentUser?.id, updateOfflineQueue]);
-
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
+    if (!userId) return;
+    void refreshQueue().then(() => { if (isCurrentSession()) setQueueOwnerId(userId); });
+    const handleStorage = (event) => {
+      if (event.key === QUEUE_CHANGE_KEY) void refreshQueue();
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      void refreshQueue();
+    };
     const handleOffline = () => setIsOnline(false);
+    window.addEventListener('storage', handleStorage);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
+      window.removeEventListener('storage', handleStorage);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [userId, isCurrentSession, refreshQueue, updateQueue]);
 
-  useEffect(() => {
-    if (!currentUser?.id || !queueLoaded || queueOwnerId !== currentUser.id) return;
-    saveOfflineQueue(currentUser?.id, offlineQueue)
-      .catch((error) => console.error('Failed to persist encrypted offline queue:', error));
-  }, [currentUser?.id, offlineQueue, queueLoaded, queueOwnerId]);
-
-  const markMessageAsFailed = useCallback((chatId, optimisticId) => {
-    setChats((prevChats) => prevChats.map((c) => {
-      if (c.id === chatId) {
-        return {
-          ...c,
-          messages: c.messages.map((m) => (m.id === optimisticId ? { ...m, isFailed: true, isPending: false } : m))
-        };
-      }
-      return c;
-    }));
-    updateOfflineQueue((prev) => prev.map((q) => (q.optimisticId === optimisticId ? { ...q, isFailed: true, isPending: false } : q)));
-  }, [setChats, updateOfflineQueue]);
+  const enqueueOfflineMessage = useCallback(async (item, message) => {
+    if (!userId || !isCurrentSession()) return false;
+    await putOfflineQueueEntry(userId, item, message);
+    signalQueueChange();
+    if (!isCurrentSession()) return false;
+    updateQueue((previous) => [...previous.filter((queued) => queued.queueId !== item.queueId), item]);
+    return true;
+  }, [userId, isCurrentSession, updateQueue]);
 
   const syncOfflineMessages = useCallback(() => {
-    if (!mountedRef.current || !dataService.isLive()) return Promise.resolve();
-    if (syncPromiseRef.current) {
-      syncRequestedRef.current = true;
-      return syncPromiseRef.current;
+    if (!userId || !isCurrentSession() || !dataService.isLive()) return Promise.resolve();
+    if (syncRef.current) {
+      runAgainRef.current = true;
+      return syncRef.current;
     }
-    syncRequestedRef.current = false;
-
-    const session = { ...sessionRef.current };
-    const isCurrentSession = () => mountedRef.current
-      && sessionRef.current.generation === session.generation
-      && sessionRef.current.userId === session.userId;
-
-    const syncPromise = (async () => {
-      // Chat metadata can still be loading, or the user may have lost access.
-      // Defer those entries for this pass while delivering other chats.
-      const deferredQueueIds = new Set();
+    runAgainRef.current = false;
+    const sync = (async () => {
+      const deferred = new Set();
       while (isCurrentSession()) {
-        const item = offlineQueueRef.current.find((queued) => !queued.isFailed && !deferredQueueIds.has(queued.queueId));
-        if (!item) break;
-        try {
-          const chat = chatsRef.current.find((candidate) => candidate.id === item.chatId);
-          const sessionUser = currentUserRef.current;
-          if (!sessionUser || sessionUser.id !== session.userId) break;
-          if (!chat) {
-            deferredQueueIds.add(item.queueId);
-            continue;
+        const queued = queueRef.current.find((item) => !item.isFailed && !deferred.has(item.queueId));
+        if (!queued) break;
+        deferred.add(queued.queueId);
+        if (!chatsRef.current.some((chat) => chat.id === queued.chatId)) continue;
+        const stop = await withQueueEntryLock(userId, queued.queueId, async () => {
+          if (!isCurrentSession()) return true;
+          const item = await getOfflineQueueEntry(userId, queued.queueId);
+          const chat = item && chatsRef.current.find((candidate) => candidate.id === item.chatId);
+          if (!isCurrentSession() || userRef.current?.id !== userId) return true;
+          if (!item) {
+            await refreshQueue();
+            return false;
           }
-          const { data, finalMediaUrl } = await processOfflineQueueItem(item, {
-            chat,
-            currentUser: sessionUser,
-            e2eePrivateKey: e2eePrivateKeyRef.current,
-            sharedKey: sharedKeysCacheRef.current[item.chatId] || null,
-            onSharedKey: (sharedKey) => {
-              if (isCurrentSession()) {
-                setSharedKeysCache((prev) => ({ ...prev, [chat.id]: sharedKey }));
-              }
-            },
-            deleteAttachment: async (optimisticId) => {
-              if (isCurrentSession()) await deleteOfflineAttachment(optimisticId);
+          if (item.isFailed || !chat) return false;
+          let delivered;
+          try {
+            delivered = await processOfflineQueueItem(item, {
+              chat, currentUser: userRef.current, e2eePrivateKey: e2eePrivateKeyRef.current,
+              sharedKey: sharedKeysCacheRef.current[item.chatId] || null,
+              onSharedKey: (sharedKey) => {
+                if (isCurrentSession()) setSharedKeysCache((prev) => ({ ...prev, [chat.id]: sharedKey }));
+              },
+              // Clear the stored blob in the same commit as the durable queue.
+              deleteAttachment: async () => {}
+            });
+            if (!delivered.data) throw new Error('Сервер не подтвердил отправку сообщения.');
+          } catch (error) {
+            if (!isCurrentSession()) return true;
+            if (isNetworkError(error)) {
+              runAgainRef.current = false;
+              setIsOnline(false);
+              return true;
             }
-          });
-
-          if (!isCurrentSession()) break;
-          if (!data) throw new Error('Сервер не подтвердил отправку сообщения.');
-          if (data) {
-            deleteCachedMessage(item.optimisticId);
-            saveCachedMessage({
-              id: data.id,
-              senderId: currentUser?.id,
-              text: item.text,
-              forwardedFrom: item.forwardedFrom || null,
-              media: finalMediaUrl,
-              replyTo: item.replyToId,
-              createdAt: data.created_at,
-              timestamp: new Date(data.created_at || Date.now()),
-              isPending: false,
-              isOptimistic: false
-            }, item.chatId, currentUser?.id);
-
-            setChats((prevChats) => prevChats.map((c) => {
-              if (c.id === item.chatId) {
-                return {
-                  ...c,
-                  messages: c.messages.map((m) => {
-                    if (m.id === item.optimisticId) {
-                      return {
-                        ...m,
-                        id: data.id,
-                        media: finalMediaUrl,
-                        createdAt: data.created_at,
-                        timestamp: new Date(data.created_at || Date.now()),
-                        isPending: false,
-                        isOptimistic: false
-                      };
-                    }
-                    return m;
-                  })
-                };
-              }
-              return c;
-            }));
-
-            updateOfflineQueue((prev) => prev.filter((q) => q.queueId !== item.queueId));
-            revokeManagedObjectUrl(`offline:${item.optimisticId}`);
+            const failed = { ...item, isFailed: true, isPending: false };
+            if (await putOfflineQueueEntry(userId, failed, null, { update: true }) && isCurrentSession()) {
+              updateQueue((previous) => previous.map((entry) => entry.queueId === item.queueId ? failed : entry));
+              setChats((previous) => applyQueueStatus(previous, item.chatId, item.optimisticId, {
+                isFailed: true, isPending: false, isOptimistic: true
+              }));
+              signalQueueChange();
+            }
+            return false;
           }
-        } catch (err) {
-          if (!isCurrentSession()) break;
-          console.error('Failed to sync offline message:', err);
-          if (isNetworkError(err)) {
-            syncRequestedRef.current = false;
-            setIsOnline(false);
-            break;
-          } else {
-            markMessageAsFailed(item.chatId, item.optimisticId);
-          }
-        }
+          if (!isCurrentSession()) return true;
+          const { data, finalMediaUrl } = delivered;
+          const confirmed = {
+            id: data.id, senderId: userId, text: item.text, forwardedFrom: item.forwardedFrom || null,
+            media: finalMediaUrl, replyTo: item.replyToId,
+            createdAt: data.created_at, timestamp: new Date(data.created_at || Date.now()),
+            isFailed: false, isPending: false, isOptimistic: false
+          };
+          // Failed cache writes after a successful send leave the item retryable;
+          // the deterministic message ID prevents sending it twice.
+          await settleOfflineQueueEntry(userId, item, confirmed);
+          signalQueueChange();
+          if (!isCurrentSession()) return true;
+          updateQueue((previous) => previous.filter((entry) => entry.queueId !== item.queueId));
+          setChats((previous) => applyQueueStatus(previous, item.chatId, item.optimisticId, confirmed));
+          revokeManagedObjectUrl(`offline:${item.optimisticId}`);
+          return false;
+        });
+        if (stop) break;
       }
-    })();
-    syncPromiseRef.current = syncPromise;
-    const finishSync = () => {
-      if (syncPromiseRef.current !== syncPromise) return;
-      syncPromiseRef.current = null;
-      const sessionChanged = sessionRef.current.generation !== session.generation;
-      if (mountedRef.current && (syncRequestedRef.current || sessionChanged)
-        && offlineQueueRef.current.some((item) => !item.isFailed)) {
-        syncRequestedRef.current = false;
-        queueMicrotask(() => { syncOfflineMessages(); });
+    })().catch((error) => {
+      console.error('Failed to access the offline queue:', error);
+      if (isCurrentSession()) {
+        runAgainRef.current = false;
+        setIsOnline(false);
       }
-    };
-    void syncPromise.then(finishSync, finishSync);
-    return syncPromise;
-  }, [currentUser?.id, markMessageAsFailed, setSharedKeysCache, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, updateOfflineQueue]);
+    });
+    syncRef.current = sync;
+    void sync.then(() => {
+      if (syncRef.current !== sync) return;
+      syncRef.current = null;
+      if (mountedRef.current && runAgainRef.current) {
+        runAgainRef.current = false;
+        queueMicrotask(() => { if (navigator.onLine) void latestSyncRef.current?.(); });
+      }
+    });
+    return sync;
+  }, [userId, isCurrentSession, refreshQueue, updateQueue, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
+
+  latestSyncRef.current = syncOfflineMessages;
 
   const retrySendMessage = useCallback(async (optimisticId) => {
-    const item = offlineQueueRef.current.find((q) => q.optimisticId === optimisticId);
-    if (!item) return;
-
-    setChats((prevChats) => prevChats.map((c) => {
-      if (c.id === item.chatId) {
-        return {
-          ...c,
-          messages: c.messages.map((m) => (m.id === optimisticId ? { ...m, isFailed: false, isPending: true } : m))
-        };
+    const queued = queueRef.current.find((item) => item.optimisticId === optimisticId);
+    if (!queued || !isCurrentSession()) return;
+    try {
+      await withQueueEntryLock(userId, queued.queueId, async () => {
+        const item = await getOfflineQueueEntry(userId, queued.queueId);
+        if (!item || !isCurrentSession()) return;
+        const retry = { ...item, isFailed: false, isPending: true };
+        if (!(await putOfflineQueueEntry(userId, retry, null, { update: true })) || !isCurrentSession()) return;
+        updateQueue((previous) => previous.map((entry) => entry.queueId === item.queueId ? retry : entry));
+        setChats((previous) => applyQueueStatus(previous, item.chatId, optimisticId, {
+          isFailed: false, isPending: true, isOptimistic: true
+        }));
+        signalQueueChange();
+      });
+      if (navigator.onLine && isCurrentSession()) {
+        setIsOnline(true);
+        void syncOfflineMessages();
       }
-      return c;
-    }));
-
-    updateOfflineQueue((prev) => prev.map((q) => (q.optimisticId === optimisticId ? { ...q, isFailed: false, isPending: true } : q)));
-
-    if (navigator.onLine) {
-      setIsOnline(true);
-      setTimeout(() => { syncOfflineMessages(); }, 50);
-    }
-  }, [syncOfflineMessages, setChats, updateOfflineQueue]);
+    } catch (error) { console.error('Failed to retry the queued message:', error); }
+  }, [userId, isCurrentSession, syncOfflineMessages, setChats, updateQueue]);
 
   const deleteFailedMessage = useCallback(async (optimisticId) => {
-    const item = offlineQueueRef.current.find((q) => q.optimisticId === optimisticId);
-    if (!item) return;
-
-    setChats((prevChats) => prevChats.map((c) => {
-      if (c.id === item.chatId) {
-        return { ...c, messages: c.messages.filter((m) => m.id !== optimisticId) };
-      }
-      return c;
-    }));
-
-    updateOfflineQueue((prev) => prev.filter((q) => q.optimisticId !== optimisticId));
-    revokeManagedObjectUrl(`offline:${optimisticId}`);
+    const queued = queueRef.current.find((item) => item.optimisticId === optimisticId);
+    if (!queued || !isCurrentSession()) return;
     try {
-      await deleteOfflineAttachment(optimisticId);
-    } catch (e) {
-      console.error(e);
-    }
-  }, [setChats, updateOfflineQueue]);
+      await withQueueEntryLock(userId, queued.queueId, async () => {
+        const item = await getOfflineQueueEntry(userId, queued.queueId);
+        if (!item || !isCurrentSession()) return;
+        await settleOfflineQueueEntry(userId, item);
+        signalQueueChange();
+        if (!isCurrentSession()) return;
+        setChats((previous) => applyQueueStatus(previous, item.chatId, optimisticId, null));
+        updateQueue((previous) => previous.filter((entry) => entry.queueId !== item.queueId));
+        revokeManagedObjectUrl(`offline:${optimisticId}`);
+      });
+    } catch (error) { console.error('Failed to remove the queued message:', error); }
+  }, [userId, isCurrentSession, setChats, updateQueue]);
 
+  // A missed network event is not permanent: browser online can remain true
+  // after a transient request failure.
   useEffect(() => {
-    if (queueLoaded && queueOwnerId === (currentUser?.id ?? null) && isOnline && offlineQueue.length > 0) {
-      syncOfflineMessages();
+    if (queueOwnerId !== userId || !offlineQueue.some((item) => !item.isFailed)) return;
+    if (isOnline) {
+      void syncOfflineMessages();
+      return;
     }
-  }, [currentUser?.id, chats, isOnline, offlineQueue.length, queueLoaded, queueOwnerId, syncOfflineMessages]);
-
-  useEffect(() => {
-    if (isOnline || !navigator.onLine || !queueLoaded || queueOwnerId !== currentUser?.id
-      || !offlineQueue.some((item) => !item.isFailed)) return undefined;
-    // A request can fail while the browser remains online, in which case no
-    // future online event is guaranteed. Retry without spinning on failures.
-    const timer = setTimeout(() => {
-      if (navigator.onLine) setIsOnline(true);
-    }, 5000);
+    if (!navigator.onLine) return;
+    const timer = setTimeout(() => { if (navigator.onLine) setIsOnline(true); }, 5000);
     return () => clearTimeout(timer);
-  }, [isOnline, queueLoaded, queueOwnerId, currentUser?.id, offlineQueue]);
+  }, [chats, userId, queueOwnerId, offlineQueue, isOnline, syncOfflineMessages]);
 
   return {
-    isOnline,
-    setIsOnline,
-    offlineQueue,
-    setOfflineQueue: updateOfflineQueue,
-    markMessageAsFailed,
-    syncOfflineMessages,
-    retrySendMessage,
-    deleteFailedMessage
+    isOnline, setIsOnline, offlineQueue, enqueueOfflineMessage,
+    syncOfflineMessages, retrySendMessage, deleteFailedMessage
   };
 }

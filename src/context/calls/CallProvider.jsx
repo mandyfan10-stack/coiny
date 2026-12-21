@@ -36,6 +36,7 @@ export const CallProvider = ({ children }) => {
   const { encryptEvent, decryptEvent } = useE2EE();
 
   const [callState, setCallState] = useState(() => ({ ...IDLE_CALL_STATE }));
+  const [transportAttempt, setTransportAttempt] = useState(0);
 
   const [groupCallParticipants, setGroupCallParticipants] = useState([]);
   const groupCallTimersRef = useRef([]);
@@ -162,16 +163,18 @@ export const CallProvider = ({ children }) => {
     });
   }, []);
 
-  const endCallLocally = useCallback(() => {
+  const endCallLocally = useCallback((expectedCallId, message) => {
+    const active = callStateRef.current;
+    if (!BUSY_CALL_STATUSES.has(active.status) || (expectedCallId && active.callId !== expectedCallId)) return;
+    if (message) setMediaError(message);
     teardownMedia();
-    setCallState((prev) => {
-      if (prev.status === 'idle') return prev;
-      return { ...prev, status: 'ended' };
-    });
-    // C1: only return to idle if still on the ended flash — never wipe a new call.
+    const ended = { ...active, status: 'ended' };
+    callStateRef.current = ended;
+    setCallState(ended);
+    // Never let an earlier ended flash reset a newer call.
     setTimeout(() => {
-      setCallState((prev) => (prev.status === 'ended' ? { ...IDLE_CALL_STATE } : prev));
-    }, 1500);
+      setCallState((prev) => (prev === ended ? { ...IDLE_CALL_STATE } : prev));
+    }, message ? 5_000 : 1_500);
   }, [teardownMedia]);
 
   endCallLocallyRef.current = endCallLocally;
@@ -197,34 +200,48 @@ export const CallProvider = ({ children }) => {
     signalingChannelKey,
     callState,
     setCallState,
-    onRemoteEnd: () => endCallLocallyRef.current(),
+    onRemoteEnd: ({ callId, reason } = {}) => endCallLocallyRef.current(callId,
+      reason === 'media-error' ? 'Собеседник не смог включить микрофон.' : null),
     encryptEvent,
     decryptEvent
   });
 
-  // C8: auto-end unanswered outgoing / missed incoming after ring timeout.
+  // The inviter owns the ring timeout. An unanswered second device must not
+  // broadcast a rejection for a call that was accepted on another device.
   useEffect(() => {
-    if (callState.status !== 'calling' && callState.status !== 'incoming') return undefined;
-    const statusAtStart = callState.status;
+    const { status, callId, chatId, expiresAt } = callState;
+    if (status !== 'calling' && status !== 'incoming') return undefined;
     const timer = setTimeout(() => {
-      if (callStateRef.current.status !== statusAtStart) return;
-      if (dataService.isLive() && callStateRef.current.chatId) {
-        sendSignalingMessage(callStateRef.current.chatId, 'call-rejected', {
-          callId: callStateRef.current.callId, senderId: currentUserRef.current?.id
-        });
+      const current = callStateRef.current;
+      if (current.status !== status || current.callId !== callId) return;
+      if (status === 'calling' && dataService.isLive() && chatId) {
+        const senderId = currentUserRef.current?.id;
+        sendSignalingMessage(chatId, 'call-rejected', { callId, senderId, callerId: senderId, reason: 'timeout' });
       }
-      endCallLocally();
-    }, CALL_RING_TIMEOUT_MS);
+      endCallLocally(callId);
+    }, Number.isFinite(expiresAt) ? Math.max(0, Math.min(CALL_RING_TIMEOUT_MS, expiresAt - Date.now())) : CALL_RING_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [callState.status, endCallLocally, sendSignalingMessage]);
+  }, [callState.status, callState.callId, callState.chatId, callState.expiresAt, endCallLocally, sendSignalingMessage]);
+
+  const onMicrophoneFailure = useCallback((callId, message) => {
+    const active = callStateRef.current;
+    if (active.status !== 'connected' || active.callId !== callId) return;
+    if (dataService.isLive() && active.chatId) {
+      const senderId = currentUserRef.current?.id;
+      sendSignalingMessage(active.chatId, 'call-rejected', {
+        callId, senderId, callerId: active.isOutgoing ? senderId : active.otherUserId, reason: 'media-error'
+      });
+    }
+    endCallLocally(callId, message);
+  }, [endCallLocally, sendSignalingMessage]);
 
   useCallTransport({
-    status: callState.status, callId: callState.callId, userId: currentUser?.id,
+    status: callState.status, callId: callState.callId, transportAttempt, userId: currentUser?.id,
     callChatRef, callStateRef, currentUserRef, encryptEvent, decryptEvent,
     peerSessionsRef, pcRef, pcsRef, localStreamRef, localVideoStreamRef, screenStreamRef, videoRevisionRef,
     activeCallChannelRef, audioAnalyzersRef, endingSignalingRef,
     setCallState, setGroupCallParticipants, setRemoteVideoStream, setMediaError,
-    setCallQuality, teardownMedia, endCallLocally
+    setCallQuality, teardownMedia, endCallLocally, onMicrophoneFailure
   });
 
   const startCall = useCallback((chatId) => {
@@ -252,7 +269,7 @@ export const CallProvider = ({ children }) => {
       isOutgoing: true,
       otherUserId,
       callerInfo: null,
-      webrtcState: isGroup ? 'connected' : 'disconnected',
+      webrtcState: isGroup ? (dataService.isLive() ? 'connecting' : 'connected') : 'disconnected',
       isRemoteScreenSharing: false,
       isLocalSpeaking: false,
       isRemoteSpeaking: false
@@ -323,6 +340,7 @@ export const CallProvider = ({ children }) => {
   }, [currentUser, chats, sendSignalingMessage]);
 
   const acceptCall = useCallback(() => {
+    if (!currentUser || callStateRef.current.status !== 'incoming' || callStateRef.current.callId !== callState.callId) return;
     setMediaError(null);
     const chat = chats.find(c => c.id === callState.chatId);
     const isGroup = chat && chat.type === 'group';
@@ -359,7 +377,7 @@ export const CallProvider = ({ children }) => {
 
   const rejectCall = useCallback(() => {
     if (dataService.isLive() && callState.otherUserId) {
-      sendSignalingMessage(callState.chatId, 'call-rejected', { callId: callState.callId, senderId: currentUser.id });
+      sendSignalingMessage(callState.chatId, 'call-rejected', { callId: callState.callId, senderId: currentUser.id, reason: 'declined' });
     }
     endCallLocally();
   }, [callState.chatId, callState.otherUserId, callState.callId, currentUser, endCallLocally, sendSignalingMessage]);
@@ -370,7 +388,7 @@ export const CallProvider = ({ children }) => {
       // has not subscribed to media yet. End both establishment and media.
       if (callState.chatId) sendSignalingMessage(callState.chatId, 'call-rejected', {
         callId: callState.callId, senderId: currentUser?.id,
-        callerId: callState.isOutgoing ? currentUser?.id : callState.otherUserId
+        callerId: callState.isOutgoing ? currentUser?.id : callState.otherUserId, reason: 'hangup'
       });
       if (activeCallChannelRef.current) {
         const channel = activeCallChannelRef.current;
@@ -389,6 +407,15 @@ export const CallProvider = ({ children }) => {
   }, [callState.chatId, callState.otherUserId, callState.callId, callState.isOutgoing, endCallLocally, currentUser, sendSignalingMessage]);
 
   const retryCallConnection = useCallback(async () => {
+    const active = callStateRef.current;
+    if (active.status !== 'connected') return;
+    if (active.transportSetupFailed) {
+      setMediaError(null);
+      setCallState(prev => prev.callId === active.callId && prev.status === 'connected'
+        ? { ...prev, transportSetupFailed: false, webrtcState: 'connecting' } : prev);
+      setTransportAttempt(attempt => attempt + 1);
+      return;
+    }
     await Promise.all([...peerSessionsRef.current.values()].map(session => session.recover({ force: true })));
   }, []);
 
@@ -421,7 +448,12 @@ export const CallProvider = ({ children }) => {
         avatar: currentUser.avatar || '🪙',
         avatarColor: currentUser.avatarColor || currentUser.avatar_color,
         muted: nextMuted
-      }).catch(error => console.error('Failed to update group call presence:', error));
+      }).then(state => {
+        if (state !== 'ok' && callStateRef.current.callId === callState.callId
+          && callStateRef.current.status === 'connected') {
+          setMediaError('Не удалось обновить состояние микрофона у участников.');
+        }
+      }).catch(() => undefined);
     }
   }, [callState.chatId, callState.callId, callState.muted, chats, currentUser]);
 

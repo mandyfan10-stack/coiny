@@ -222,10 +222,11 @@ export default function CallOverlay() {
   else if (callState.status === 'incoming') statusText = 'Входящий звонок...';
   else if (callState.status === 'connected') {
     if (callState.webrtcState === 'connected') statusText = formatTime(elapsed);
-    else if (callState.webrtcState === 'failed') statusText = 'Нет WebRTC-связи (сеть/NAT)';
+    else if (callState.webrtcState === 'failed') statusText = callState.transportSetupFailed
+      ? 'Не удалось подключиться к звонку' : 'Нет WebRTC-связи (сеть/NAT)';
     else statusText = 'Соединение...';
   } else if (callState.status === 'ended') {
-    statusText = mediaError ? 'Звонок завершен' : 'Звонок завершен';
+    statusText = 'Звонок завершен';
   }
 
   const sortedGroupParticipants = useMemo(() => {
@@ -715,7 +716,9 @@ export default function CallOverlay() {
                 className="call-connection-hint"
                 style={{ fontSize: '11.5px', color: '#ff7675', marginBottom: '14px' }}
               >
-                Нет WebRTC-связи (сеть/NAT). Нажмите «Повторить» или завершите звонок.
+                {callState.transportSetupFailed
+                  ? 'Не удалось подключиться к серверу звонков. Нажмите «Повторить» или завершите звонок.'
+                  : 'Нет WebRTC-связи (сеть/NAT). Нажмите «Повторить» или завершите звонок.'}
               </p>
             )}
           </div>

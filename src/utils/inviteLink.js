@@ -2,6 +2,8 @@
  * Invite link utilities: build, parse, clean, and persist pending invites.
  */
 
+import { CANONICAL_WEB_APP_URL, isBrowserWebLocation } from './appWebLocation.js';
+
 const PENDING_INVITE_STORAGE_KEY = 'coiny_pending_invite';
 
 /**
@@ -11,16 +13,14 @@ const PENDING_INVITE_STORAGE_KEY = 'coiny_pending_invite';
  */
 export function getAppBaseUrl() {
   if (typeof window !== 'undefined' && window.location) {
-    const protocol = window.location.protocol;
-    const nativeLocalhost = protocol === 'https:' && window.location.hostname === 'localhost' && !window.location.port;
-    if ((protocol === 'http:' || protocol === 'https:') && !nativeLocalhost) {
+    if (isBrowserWebLocation(window.location)) {
       const pathname = window.location.pathname
         .replace(/\/index\.html$/i, '')
         .replace(/\/+$/, '');
       return `${window.location.origin}${pathname}`;
     }
   }
-  return 'https://mandyfan10-stack.github.io/coiny';
+  return CANONICAL_WEB_APP_URL.replace(/\/+$/, '');
 }
 
 /**

@@ -250,9 +250,7 @@ test('v2 send trusts the authenticated user and writes only encrypted columns', 
     text: null,
     media: null,
     media_path: null,
-    reply_to: null,
-    read: false,
-    reactions: []
+    reply_to: null
   }]);
 });
 
@@ -299,8 +297,8 @@ test('message mutations use scoped deletes and server-side RPCs', async () => {
 
   assert.ok(calls.some((call) => call.method === 'delete' && call.table === 'messages'));
   assert.ok(calls.some((call) => call.method === 'eq' && call.args.join(',') === 'chat_id,chat-1'));
-  assert.ok(calls.some((call) => call.method === 'eq' && call.args.join(',') === 'id,message-1'));
   assert.deepEqual(rpcCalls, [
+    { name: 'remove_chat_message', args: { p_message_id: 'message-1' } },
     { name: 'toggle_message_reaction', args: { p_message_id: 'message-1', p_emoji: '👍' } },
     { name: 'mark_chat_as_read', args: { p_chat_id: 'chat-1' } }
   ]);
@@ -309,7 +307,7 @@ test('message mutations use scoped deletes and server-side RPCs', async () => {
 
 test('message mutation failures are surfaced and mock mutations stay local', async () => {
   const mutationError = new Error('mutation failed');
-  const failedDelete = createClient({ resultFor: () => ({ data: null, error: mutationError }) });
+  const failedDelete = createClient({ resultFor: () => ({ data: null, error: mutationError }), rpcResult: { data: null, error: mutationError } });
   const deleteService = createMessageService({ client: failedDelete.client, configured: true });
   await assert.rejects(() => deleteService.clearChatMessages('chat-1'), (error) => error === mutationError);
   await assert.rejects(() => deleteService.deleteMessage('message-1'), (error) => error === mutationError);
@@ -395,4 +393,20 @@ test('legacy forwarding stores optional attribution separately without altering 
  const adapter=createV1MessageCompatibilityAdapter({client,configured:true});
  await adapter.sendMessage('target','self','encrypted-text',null,'encrypted-media','forward',{forwardedFrom:'encrypted-origin'});
  assert.deepEqual(calls.find(call=>call.method==='insert').args[0],{id:'forward',chat_id:'target',sender_id:'self',text:'encrypted-text',media:'encrypted-media',reply_to:null,forwarded_from:'encrypted-origin'});
+});
+
+test('viewer-specific unread refresh and read-through use authenticated RPCs and the displayed anchor', async () => {
+  const { client, calls } = createClient({
+    rpcResult: (name) => ({
+      data: name === 'get_my_unread_chat_counts' ? [{ chat_id: 'group', unread_count: '3' }] : 1,
+      error: null
+    })
+  });
+  const service = createMessageService({ client, configured: true });
+  assert.deepEqual(await service.fetchUnreadChatCounts(['group']), new Map([['group', 3]]));
+  assert.equal(await service.markMessagesAsRead('group', 'ignored', 'displayed-id'), 1);
+  assert.deepEqual(calls, [
+    { method: 'rpc', name: 'get_my_unread_chat_counts', args: { p_chat_ids: ['group'] } },
+    { method: 'rpc', name: 'mark_chat_as_read_through', args: { p_chat_id: 'group', p_last_message_id: 'displayed-id' } }
+  ]);
 });

@@ -38,112 +38,122 @@ export default function CreateStoryModal() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
+  const cameraGeneration = useRef(0);
+  const draftGeneration = useRef(0);
+  const flashTimerRef = useRef(null);
+  const ownerId = currentUser?.id;
+  const studioScope = useRef({ ownerId, open: isCreateStoryOpen });
+  if (studioScope.current.ownerId !== ownerId || studioScope.current.open !== isCreateStoryOpen) {
+    studioScope.current = { ownerId, open: isCreateStoryOpen };
+  }
 
   const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    cameraGeneration.current++;
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
     setCameraActive(false);
   }, []);
 
-  const startCamera = useCallback(async (facing = facingMode) => {
-    stopCamera();
-    if (!navigator?.mediaDevices?.getUserMedia) {
-      setCameraError('Камера не поддерживается вашим браузером');
-      return;
-    }
+  useEffect(() => {
+    const invalidateDraft = () => {
+      draftGeneration.current++;
+      clearTimeout(flashTimerRef.current);
+    };
+    invalidateDraft();
+    setImageFile(null);
+    setCaption('');
+    setMode('camera');
+    setIsSubmitting(false);
+    setIsFlashActive(false);
+    setDragActive(false);
+    return invalidateDraft;
+  }, [isCreateStoryOpen, ownerId]);
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: facing,
-          width: { ideal: 1080 },
-          height: { ideal: 1920 }
-        },
-        audio: false
-      });
-
-      streamRef.current = stream;
-      if (videoRef.current) {
+  useEffect(() => {
+    if (!isCreateStoryOpen || !ownerId || mode !== 'camera') return undefined;
+    const generation = ++cameraGeneration.current;
+    const scope = studioScope.current;
+    const isCurrent = () => cameraGeneration.current === generation && studioScope.current === scope;
+    setCameraError(null);
+    const startCamera = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError('Камера не поддерживается вашим браузером');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode, width: { ideal: 1080 }, height: { ideal: 1920 } },
+          audio: false
+        });
+        if (!isCurrent() || !videoRef.current) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        streamRef.current = stream;
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => {});
+        setCameraActive(true);
+      } catch (error) {
+        if (!isCurrent()) return;
+        console.warn('Camera access error:', error);
+        setCameraError('Доступ к камере заблокирован или не поддерживается');
       }
-      setCameraActive(true);
-      setCameraError(null);
-    } catch (err) {
-      console.warn('Camera access error:', err);
-      setCameraError('Доступ к камере заблокирован или не поддерживается');
-      setCameraActive(false);
-    }
-  }, [facingMode, stopCamera]);
-
-  // Lifecycle when modal opens/closes
-  useEffect(() => {
-    if (isCreateStoryOpen) {
-      setImageFile(null);
-      setImagePreview('');
-      setCaption('');
-      setMode('camera');
-      startCamera();
-    } else {
-      stopCamera();
-    }
-
-    return () => {
-      stopCamera();
     };
-  }, [isCreateStoryOpen, startCamera, stopCamera]);
+    void startCamera();
+    return stopCamera;
+  }, [isCreateStoryOpen, ownerId, mode, facingMode, stopCamera]);
+
+  useEffect(() => {
+    if (!imageFile || !isCreateStoryOpen) {
+      setImagePreview('');
+      return undefined;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile, isCreateStoryOpen]);
 
   if (!currentUser) return null;
 
   const handleClose = () => {
+    draftGeneration.current++;
     stopCamera();
-    setImageFile(null);
-    setImagePreview('');
-    setCaption('');
-    setMode('camera');
     setIsCreateStoryOpen(false);
   };
 
   const handleToggleCamera = () => {
     triggerHaptic(12);
-    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
-    setFacingMode(nextFacing);
-    startCamera(nextFacing);
+    draftGeneration.current++;
+    stopCamera();
+    setFacingMode(value => value === 'user' ? 'environment' : 'user');
   };
 
   const handleCapturePhoto = () => {
     if (!videoRef.current || !cameraActive) return;
+    const scope = studioScope.current;
+    const generation = ++draftGeneration.current;
 
     triggerHaptic([15, 30, 20]);
     setIsFlashActive(true);
-    setTimeout(() => setIsFlashActive(false), 220);
+    clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setIsFlashActive(false), 220);
 
     const video = videoRef.current;
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth || 720;
     canvas.height = video.videoHeight || 1280;
     const ctx = canvas.getContext('2d');
-
     if (!ctx) return;
 
-    // If front camera, mirror image naturally
     if (facingMode === 'user') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
     }
-
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
     canvas.toBlob((blob) => {
-      if (!blob) return;
-      const file = new File([blob], `story-${Date.now()}.jpg`, { type: 'image/jpeg' });
-      setImageFile(file);
-      setImagePreview(URL.createObjectURL(blob));
+      if (!blob || generation !== draftGeneration.current || studioScope.current !== scope) return;
+      setImageFile(new File([blob], `story-${Date.now()}.jpg`, { type: 'image/jpeg' }));
       stopCamera();
       setMode('editor');
     }, 'image/jpeg', 0.92);
@@ -154,22 +164,17 @@ export default function CreateStoryModal() {
       alert('Пожалуйста, выберите файл изображения!');
       return;
     }
+    draftGeneration.current++;
     setImageFile(file);
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      setImagePreview(e.target.result);
-      stopCamera();
-      setMode('editor');
-    };
-    reader.readAsDataURL(file);
+    stopCamera();
+    setMode('editor');
   };
 
   const handleRetake = () => {
+    draftGeneration.current++;
     setImageFile(null);
-    setImagePreview('');
     setCaption('');
     setMode('camera');
-    startCamera();
   };
 
   const handleDrag = (e) => {
@@ -196,7 +201,12 @@ export default function CreateStoryModal() {
       const { reference } = await uploadSanitizedPublicImage(file, 'story');
       return reference;
     }
-    return imagePreview;
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error('Не удалось прочитать изображение.'));
+      reader.readAsDataURL(file);
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -206,25 +216,28 @@ export default function CreateStoryModal() {
       return;
     }
 
+    const scope = studioScope.current;
+    const generation = draftGeneration.current;
+    const isCurrent = () => studioScope.current === scope && draftGeneration.current === generation;
     setIsSubmitting(true);
     triggerHaptic(18);
     try {
       const mediaUrl = await uploadImageToSupabase(imageFile);
+      if (!isCurrent()) return;
       const story = await publishStory(mediaUrl, caption.trim());
-      if (story) {
-        handleClose();
-      }
+      if (story && isCurrent()) handleClose();
     } catch (err) {
       console.error(err);
-      alert(`Ошибка при публикации истории: ${err.message || err}`);
+      if (isCurrent()) alert(`Ошибка при публикации истории: ${err.message || err}`);
     } finally {
-      setIsSubmitting(false);
+      if (isCurrent()) setIsSubmitting(false);
     }
   };
 
   return (
     <div
       className={`settings-modal-overlay story-studio-overlay ${isCreateStoryOpen ? 'open' : ''}`}
+      inert={!isCreateStoryOpen}
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
       }}
@@ -282,7 +295,7 @@ export default function CreateStoryModal() {
                 <X size={22} />
               </button>
 
-              <div className="story-duration-pill" title="Время жизни истории в Telegram">
+              <div className="story-duration-pill" title="Время жизни истории в Coiny">
                 <Clock size={13} />
                 <span>24 часа</span>
               </div>
@@ -344,8 +357,8 @@ export default function CreateStoryModal() {
         {mode === 'editor' && (
           <div className="story-studio-editor-layer">
             <img
-              src={imagePreview}
-              alt="Story Preview"
+              src={imagePreview || undefined}
+              alt="Предпросмотр истории"
               className="story-editor-media"
             />
             <div className="story-editor-gradient-top" />
@@ -379,6 +392,7 @@ export default function CreateStoryModal() {
 
             {/* Floating In-Story Caption & Publishing Box */}
             <form onSubmit={handleSubmit} className="story-editor-caption-container">
+              <small className="story-audience-note">История видна всем вошедшим в Coiny в течение 24 часов.</small>
               {/* Quick Emojis strip */}
               <div className="story-quick-emojis">
                 {QUICK_EMOJIS.map((emoji) => (

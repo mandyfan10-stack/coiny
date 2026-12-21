@@ -60,6 +60,62 @@ async function advancing(page, before) {
   }, { timeout: 8_000 }).toBe(true);
 }
 
+test('accepting on one device stops ringing on the other and starts media negotiation', async ({ page }) => {
+  await open(page, '?second=1');
+  await page.getByRole('button', { name: 'Start A', exact: true }).click();
+  await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  await expect(page.getByTestId('status-B2')).toHaveText('incoming');
+  await page.getByRole('button', { name: 'Accept B', exact: true }).click();
+  await expect(page.getByTestId('status-B2')).toHaveText(/ended|idle/);
+  await expect(page.getByTestId('status-A')).toHaveText('connected');
+  await expect(page.getByTestId('status-B')).toHaveText('connected');
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.events
+    .some(event => event.type === 'offer'))).toBe(true);
+  expect((await snapshot(page)).captures.flat()).toEqual(['live', 'live']);
+});
+
+test('declining microphone access ends the call for both sides with an explanation', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.__callTransportTest.rejectNextAudio = true; });
+  await start(page);
+  await expect(page.getByTestId('status-A')).toHaveText('ended');
+  await expect(page.getByTestId('status-B')).toHaveText('ended');
+  const state = await snapshot(page);
+  expect(state.ui.A.mediaError).toContain('Собеседник');
+  expect(state.ui.B.mediaError).toContain('микрофон');
+  expect(state.captures.flat()).not.toContain('live');
+});
+
+test('a browser without microphone capture exits cleanly', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await open(page);
+  await page.evaluate(() => { delete navigator.mediaDevices.getUserMedia; });
+  await start(page);
+  await expect(page.getByTestId('status-A')).toHaveText('ended');
+  await expect(page.getByTestId('status-B')).toHaveText('ended');
+  expect(pageErrors).toEqual([]);
+});
+
+test('a failed media-channel subscription can be retried from the call', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.__callTransportTest.failNextMediaSubscription = true; });
+  await start(page);
+  await expect.poll(async () => {
+    const state = await snapshot(page);
+    return Object.entries(state.ui).find(([, info]) => info.transport === 'failed')?.[0];
+  }).toMatch(/^[AB]$/);
+  const state = await snapshot(page);
+  const [failedSide] = Object.entries(state.ui).find(([, info]) => info.transport === 'failed');
+  await page.getByRole('button', { name: `Retry ${failedSide}`, exact: true }).click();
+  await expect(page.getByTestId(`transport-${failedSide}`)).not.toHaveText('failed');
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.events
+    .some(event => event.type === 'answer'))).toBe(true);
+  const captures = (await snapshot(page)).captures.flat();
+  expect(captures.filter(state => state === 'ended')).toHaveLength(1);
+  expect(captures.filter(state => state === 'live')).toHaveLength(2);
+});
+
 test('actual provider retains bidirectional audio, peer connections and microphone after profile updates', async ({ page }) => {
   await open(page);
   await start(page);
@@ -290,6 +346,20 @@ test('callee hanging up while every acceptance is lost also cancels the still-ri
   await page.getByRole('button', { name: 'End B', exact: true }).click();
   await expect(page.getByTestId('status-A')).toHaveText('ended');
   await expect(page.getByTestId('status-B')).toHaveText('ended');
+});
+
+test('caller ring timeout ends the accepted side when its acceptance never arrives', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  await page.evaluate(() => { window.__callTransportTest.drops['call-accepted'] = 100; });
+  await start(page);
+  await expect(page.getByTestId('status-A')).toHaveText('calling');
+  await expect(page.getByTestId('status-B')).toHaveText('connected');
+  await expect.poll(async () => (await snapshot(page)).captures.flat()).toContain('live');
+  await page.clock.fastForward(61_000);
+  await expect(page.getByTestId('status-A')).toHaveText(/ended|idle/);
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+  expect((await snapshot(page)).captures.flat()).not.toContain('live');
 });
 
 test('group host hanging up cancels an unanswered invitation without waiting for ring timeout', async ({ page }) => {

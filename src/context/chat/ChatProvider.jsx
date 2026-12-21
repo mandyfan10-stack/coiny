@@ -14,6 +14,7 @@ import { useChatLoader } from './useChatLoader';
 import { useChatActions } from './useChatActions';
 import { useChatRealtime } from './useChatRealtime';
 import { useChatDrafts } from './useChatDrafts';
+import { useChatNotifications } from './useChatNotifications';
 
 const ChatContext = createContext();
 const EMPTY_CHATS = [];
@@ -29,6 +30,7 @@ export const ChatProvider = ({ children }) => {
   const chatSessionRef = useRef({ userId });
   if (chatSessionRef.current.userId !== userId) chatSessionRef.current = { userId };
   const chatSession = chatSessionRef.current;
+  const isCurrentSession = useCallback(() => chatSessionRef.current === chatSession, [chatSession]);
   const [chatState, setChatState] = useState(() => ({ session: chatSession, values: [] }));
   // A new session must never render the previous account's chats, even before
   // effects run or its first chat-list request completes.
@@ -43,6 +45,7 @@ export const ChatProvider = ({ children }) => {
         ? previous : { session: chatSession, values: next };
     });
   }, [chatSession]);
+  const setChatNotifications = useChatNotifications({ currentUserId: userId, isCurrentSession, setChats });
   const drafts = useChatDrafts(currentUser?.id);
   const ui = useChatUiState(currentUser);
   const { activeChatId, setActiveChatId } = ui;
@@ -96,12 +99,11 @@ export const ChatProvider = ({ children }) => {
     setActiveChatId,
     activeChat,
     fetchChats: loader.fetchChats,
-    setOfflineQueue: offline.setOfflineQueue,
+    enqueueOfflineMessage: offline.enqueueOfflineMessage,
     e2eePrivateKeyRef,
     sharedKeysCacheRef,
     setSharedKeysCache
   });
-  const { markMessagesAsRead } = actions;
 
   useChatRealtime({
     currentUser,
@@ -110,7 +112,7 @@ export const ChatProvider = ({ children }) => {
     setChats,
     fetchChats: loader.fetchChats,
     fetchStories: stories.fetchStories,
-    markMessagesAsRead,
+    loadActiveChatMessages: loader.loadActiveChatMessages,
     setSharedKeysCache,
     e2eePrivateKeyRef,
     sharedKeysCacheRef,
@@ -128,14 +130,6 @@ export const ChatProvider = ({ children }) => {
       localStorage.setItem('tg-chats-mock', JSON.stringify(chats));
     }
   }, [chats, currentUser]);
-
-  // Mark read when active chat / message count changes
-  const activeChatMessagesLength = activeChat?.messages?.length || 0;
-  useEffect(() => {
-    if (activeChatId) {
-      markMessagesAsRead(activeChatId);
-    }
-  }, [activeChatId, activeChatMessagesLength, markMessagesAsRead]);
 
   const renderAvatar = useCallback((avatar, fallback = '👤') => renderAvatarView(avatar, fallback), []);
 
@@ -161,6 +155,7 @@ export const ChatProvider = ({ children }) => {
       chats,
       setChats,
       fetchChats: loader.fetchChats,
+      setChatNotifications,
       activeChatId,
       setActiveChatId,
       activeChat,
@@ -214,7 +209,7 @@ export const ChatProvider = ({ children }) => {
       updateChatSettings: actions.updateChatSettings,
       typingStatuses: typing.typingStatuses,
       sendTypingStatus: typing.sendTypingStatus,
-      markMessagesAsRead,
+      markMessagesAsRead: actions.markMessagesAsRead,
       deleteChat: actions.deleteChat,
       clearChatMessages: actions.clearChatMessages,
       installedStickers: stickers.installedStickers,

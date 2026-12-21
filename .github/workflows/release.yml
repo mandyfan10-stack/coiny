@@ -19,6 +19,7 @@ env:
   NODE_VERSION: '24'
   VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
   VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+  VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
 
 jobs:
   validate:
@@ -358,9 +359,7 @@ jobs:
       - name: Publish GitHub Pages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          npx gh-pages -t -d dist
-          -r "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+        run: node scripts/deploy-pages.mjs
 
   publish:
     name: Publish GitHub Release

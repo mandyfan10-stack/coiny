@@ -1,3 +1,4 @@
+import { isUnreadIncoming } from '../utils/chatReadState.js';
 import React, { useState, useEffect, useRef } from 'react';
 import { useChat } from '../context/ChatContext';
 import { dataService } from '../services/dataLayer';
@@ -160,7 +161,7 @@ export default function Sidebar() {
     const query = searchQuery.toLowerCase().replace('@', '');
     const nameMatch = chat.name.toLowerCase().includes(query);
     const usernameMatch = chat.username && chat.username.toLowerCase().includes(query);
-    const msgMatch = chat.messages.some(m => m.text.toLowerCase().includes(query));
+    const msgMatch = chat.messages.some(m => typeof m.text === 'string' && m.text.toLowerCase().includes(query));
     return nameMatch || usernameMatch || msgMatch;
   });
 
@@ -332,7 +333,7 @@ export default function Sidebar() {
             const unreadCount = typeof chat.unread_count === 'number'
               ? chat.unread_count
               : (Array.isArray(chat.messages) ? chat.messages : []).filter(
-                  m => m.senderId !== currentUser?.id && m.senderId !== 'current' && !m.read
+                  m => isUnreadIncoming(m, currentUser?.id)
                 ).length;
 
             const otherMember = chat.type === 'personal'

@@ -82,7 +82,9 @@ test('notificationService safely handles non-browser / node environments without
 
 test('NotificationsTab requests notification permissions on toggle', () => {
   assert.match(notificationsTabCode, /requestNotificationPermission/);
-  assert.match(notificationsTabCode, /Звуковые и push-уведомления/);
+  assert.match(notificationsTabCode, /webPushService\.configured/);
+  assert.match(notificationsTabCode, /Звук и уведомления браузера, включая фоновые/);
+  assert.match(notificationsTabCode, /Звук и уведомления, пока Coiny открыт/);
 });
 
 test('Video message metadata is placed at top right to prevent collision with bottom seek timeline', async () => {
@@ -156,7 +158,7 @@ test('StoryViewer implements robust separate manual pause and hold-to-pause gest
   assert.match(storyViewerCode, /handlePointerUp/);
 });
 
-test('Telegram Stories: Story Studio camera/editor and StoryViewer cross-user playback and reactions', async () => {
+test('Coiny Stories provides camera/editor and playback without presenting unsaved interactions', async () => {
   const createStoryCode = await readFile(
     new URL('../src/components/CreateStoryModal.jsx', import.meta.url),
     'utf8'
@@ -178,10 +180,11 @@ test('Telegram Stories: Story Studio camera/editor and StoryViewer cross-user pl
   assert.match(createStoryCode, /story-caption-pill/);
   assert.match(createStoryCode, /24 часа/);
 
-  // 2. StoryViewer provides cross-user continuous playback, reactions, and owner actions
+  // 2. StoryViewer preserves replies and owner actions but does not claim unavailable server features
   assert.match(storyViewerCode, /groupedUsers/);
   assert.match(storyViewerCode, /currentUserGroupIndex/);
-  assert.match(storyViewerCode, /story-reactions-row/);
+  assert.doesNotMatch(storyViewerCode, /story-reactions-row|Отправить реакцию|1 просмотр/);
+  assert.match(createStoryCode, /История видна всем вошедшим в Coiny/);
   assert.match(storyViewerCode, /story-reply-form/);
   assert.match(storyViewerCode, /deleteStory/);
   assert.match(storyViewerCode, /story-owner-bar/);

@@ -61,18 +61,23 @@ export const createMessageService = ({
       if (error) throw error;
 
       const messageIds = (data || []).map((message) => message.id);
-      /** @type {{ message_id: string, profile_id: string }[]} */
-      let reads = [];
+      /** @type {Map<string, string[]>} */
+      const readsByMessage = new Map();
       if (messageIds.length > 0) {
-        const { data: readsData } = await live
+        const { data: readsData, error: readsError } = await live
           .from('message_reads')
           .select('message_id, profile_id')
           .in('message_id', messageIds);
-        reads = readsData || [];
+        if (readsError) throw readsError;
+        for (const receipt of readsData || []) {
+          const previous = readsByMessage.get(receipt.message_id) || [];
+          previous.push(receipt.profile_id);
+          readsByMessage.set(receipt.message_id, previous);
+        }
       }
 
       return (data || []).map((message) => {
-        const messageReads = reads.filter((receipt) => receipt.message_id === message.id);
+        const messageReads = readsByMessage.get(message.id) || [];
         return {
           id: message.id,
           senderId: message.sender_id,
@@ -85,7 +90,7 @@ export const createMessageService = ({
           requiresUpdate: message.crypto_version === 2 && !e2eeV2Enabled,
           replyTo: message.reply_to,
           read: message.read || messageReads.length > 0,
-          reads: messageReads.map((receipt) => receipt.profile_id),
+          reads: messageReads,
           reactions: message.reactions || [],
           createdAt: message.created_at,
           editedAt: message.edited_at,
@@ -152,9 +157,7 @@ export const createMessageService = ({
       text: null,
       media: null,
       media_path: null,
-      reply_to: null,
-      read: false,
-      reactions: []
+      reply_to: null
     }).select().single();
     if (error) throw error;
     return data;
@@ -182,7 +185,7 @@ export const createMessageService = ({
   /** @param {string} messageId */
   deleteMessage: async (messageId) => {
     if (configured) {
-      const { error } = await requireClient(client).from('messages').delete().eq('id', messageId);
+      const { error } = await requireClient(client).rpc('remove_chat_message', { p_message_id: messageId });
       if (error) throw error;
     }
   },
@@ -207,12 +210,34 @@ export const createMessageService = ({
     return emojiOrReactions;
   },
 
+  /** @param {string[]} chatIds */
+  fetchUnreadChatCounts: async (chatIds) => {
+    if (!configured || !chatIds.length) return null;
+    const { data, error } = await requireClient(client).rpc('get_my_unread_chat_counts', { p_chat_ids: chatIds });
+    if (error?.code === 'PGRST202' || error?.code === '42883') return null;
+    if (error) throw error;
+    /** @type {[string, number][]} */
+    const counts = (data || []).map((/** @type {{chat_id: string, unread_count: number | string}} */ row) => [row.chat_id, Number(row.unread_count)]);
+    return new Map(counts);
+  },
+
   /**
    * @param {string} chatId
    * @param {string} [_userId] unused; the server reads auth.uid()
+   * @param {string | null} [lastMessageId]
    */
-  markMessagesAsRead: async (chatId, _userId) => {
+  markMessagesAsRead: async (chatId, _userId, lastMessageId = null) => {
     if (!configured) return;
+    if (lastMessageId) {
+      const { data, error } = await requireClient(client).rpc('mark_chat_as_read_through', {
+        p_chat_id: chatId, p_last_message_id: lastMessageId
+      });
+      // During a rolling deploy, leave unread state intact instead of marking
+      // unseen messages through the old whole-chat endpoint.
+      if (error?.code === 'PGRST202' || error?.code === '42883') return false;
+      if (error) throw error;
+      return data;
+    }
     const { data, error } = await requireClient(client).rpc('mark_chat_as_read', { p_chat_id: chatId });
     if (error) throw error;
     return data;

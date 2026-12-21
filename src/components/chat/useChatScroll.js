@@ -20,9 +20,12 @@ import {
   writeSavedChatScroll,
 } from './chatScrollPolicy.ts';
 import { countUnreadMessages } from './chatAreaModel.ts';
+import { canMarkVisibleChat, isUnreadIncoming } from '../../utils/chatReadState.js';
+import { compareMessages } from '../../utils/messageCursor.ts';
 
 const SMOOTH_SCROLL_FALLBACK_MS = 2000;
 const SMOOTH_SCROLL_IDLE_MS = 300;
+const READ_VIEWPORT_SETTLE_MS = 120;
 
 function browserStorage() {
   try {
@@ -46,6 +49,7 @@ export default function useChatScroll({
   isSyncing,
   messagePagination,
   loadOlderMessages,
+  markMessagesAsRead,
 }) {
   const activeChatId = activeChat?.id;
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -449,6 +453,78 @@ export default function useChatScroll({
     prevMessageCountRef.current = messageCount;
     prevLatestMessageIdRef.current = latestMessageId;
   }, [activeChatId, latestMessageId, latestMessageSenderId, messageCount, currentUserId, scrollToBottom, isChatLoading]);
+
+  // Mark only through a confirmed unread row the viewer has actually reached.
+  // Read after scroll/layout settles, not when a row merely enters chat state.
+  useLayoutEffect(() => {
+    const body = chatBodyRef.current;
+    if (!activeChatId || !currentUserId || !body || !markMessagesAsRead || isInitialLoading) return;
+    const unreadById = new Map((messages || [])
+      .filter(message => !message.isPending && !message.isOptimistic && !message.isFailed
+        && isUnreadIncoming(message, currentUserId))
+      .map(message => [message.id, message]));
+    if (!unreadById.size) return;
+    const list = body.querySelector('.messages-list');
+    if (!list) return;
+    const rows = list.querySelectorAll('.message-row[data-message-id]');
+    const visualViewport = window.visualViewport;
+    let timer;
+    const readVisibleRows = () => {
+      if (chatBodyRef.current !== body || currentChatIdRef.current !== activeChatId
+        || isInitialChatLoadRef.current || isLoadingOlderRef.current || !canMarkVisibleChat()) return;
+      const bounds = body.getBoundingClientRect();
+      const top = Math.max(bounds.top + body.clientTop, visualViewport?.offsetTop ?? 0);
+      const bottom = Math.min(bounds.top + body.clientTop + body.clientHeight,
+        visualViewport ? visualViewport.offsetTop + visualViewport.height : window.innerHeight);
+      if (bottom <= top || !body.clientWidth) return;
+
+      // Rows are in document order. Skip history above the viewport without
+      // measuring every bubble on every scroll frame.
+      let first = 0;
+      let end = rows.length;
+      while (first < end) {
+        const middle = Math.floor((first + end) / 2);
+        if (rows[middle].getBoundingClientRect().bottom <= top) first = middle + 1;
+        else end = middle;
+      }
+      let anchor;
+      for (let index = first; index < rows.length; index += 1) {
+        const bounds = rows[index].getBoundingClientRect();
+        if (bounds.top >= bottom) break;
+        if (bounds.height <= 0 || bounds.bottom <= top) continue;
+        const message = unreadById.get(rows[index].dataset.messageId);
+        if (message && (!anchor || compareMessages(message, anchor) > 0)) anchor = message;
+      }
+      if (anchor) void markMessagesAsRead(activeChatId, anchor);
+    };
+    const scheduleRead = () => {
+      clearTimeout(timer);
+      timer = setTimeout(readVisibleRows, READ_VIEWPORT_SETTLE_MS);
+    };
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleRead) : null;
+    observer?.observe(list);
+    observer?.observe(body);
+    body.addEventListener('scroll', scheduleRead, { passive: true });
+    document.addEventListener('visibilitychange', scheduleRead);
+    window.addEventListener('focus', scheduleRead);
+    window.addEventListener('online', scheduleRead);
+    window.addEventListener('resize', scheduleRead);
+    visualViewport?.addEventListener('resize', scheduleRead);
+    visualViewport?.addEventListener('scroll', scheduleRead);
+    scheduleRead();
+    return () => {
+      clearTimeout(timer);
+      observer?.disconnect();
+      body.removeEventListener('scroll', scheduleRead);
+      document.removeEventListener('visibilitychange', scheduleRead);
+      window.removeEventListener('focus', scheduleRead);
+      window.removeEventListener('online', scheduleRead);
+      window.removeEventListener('resize', scheduleRead);
+      visualViewport?.removeEventListener('resize', scheduleRead);
+      visualViewport?.removeEventListener('scroll', scheduleRead);
+    };
+  }, [activeChatId, currentUserId, isInitialLoading, messages, markMessagesAsRead,
+    historyRestoreRevision, paginationRestoreRevision, isChatLoading, isSyncing]);
 
   // Monitor the reading position and page backwards near the top.
   const handleScroll = async () => {

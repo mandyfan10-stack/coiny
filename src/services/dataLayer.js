@@ -37,11 +37,15 @@ export const dataService = {
   createChat: chatService.createChat,
   deleteChat: chatService.deleteChat,
   addMemberToChat: chatService.addMemberToChat,
+  removeChatMember: chatService.removeChatMember,
+  restoreChatMemberAccess: chatService.restoreChatMemberAccess,
   toggleMemberRole: chatService.toggleMemberRole,
   updateChatAvatar: chatService.updateChatAvatar,
   updateChatSettings: chatService.updateChatSettings,
   joinChatByInvite: chatService.joinChatByInvite,
   createChatInvite: chatService.createChatInvite,
+  revokeChatInvites: chatService.revokeChatInvites,
+  rotateChatInvite: chatService.rotateChatInvite,
 
   // Messages
   loadChatMessages: messageService.loadChatMessages,
@@ -61,6 +65,7 @@ export const dataService = {
   editMessage: messageService.editMessage,
   toggleReaction: messageService.toggleReaction,
   markMessagesAsRead: messageService.markMessagesAsRead,
+  fetchUnreadChatCounts: messageService.fetchUnreadChatCounts,
 
   // Stories + stickers
   fetchStories: mediaService.fetchStories,

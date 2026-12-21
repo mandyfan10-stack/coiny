@@ -16,9 +16,7 @@ const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
 const ALLOWED_PERMISSIONS = new Set([
   'media',
   'display-capture',
-  'notifications',
-  'audioCapture',
-  'videoCapture'
+  'notifications'
 ]);
 
 protocol.registerSchemesAsPrivileged([{
@@ -120,27 +118,72 @@ async function chooseDisplaySource(request, callback) {
 }
 
 function configureSessionSecurity(window) {
-  const appSession = window.webContents.session;
+  const contents = window.webContents;
+  const appSession = contents.session;
+  const mediaGrants = new Set();
+  let documentGeneration = 0;
+  let consentQueue = Promise.resolve();
+  contents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      documentGeneration++;
+      mediaGrants.clear();
+    }
+  });
 
-  appSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => (
-    Boolean(webContents)
-    && isTrustedAppUrl(webContents.getURL())
-    && requestingOrigin === APP_ORIGIN
+  const trustedMainFrame = (webContents, details) => webContents === contents
+    && !contents.isDestroyed() && isTrustedAppUrl(contents.getURL())
     && details?.isMainFrame === true
-    && (!details?.embeddingOrigin || details.embeddingOrigin === APP_ORIGIN)
-    && (permission !== 'media' || details?.userGesture === true)
-    && ALLOWED_PERMISSIONS.has(permission)
-  ));
+    && (!details.requestingUrl || isTrustedAppUrl(details.requestingUrl))
+    && (!details.embeddingOrigin || isTrustedAppUrl(details.embeddingOrigin));
+
+  appSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (!trustedMainFrame(webContents, details) || !isTrustedAppUrl(requestingOrigin) || !ALLOWED_PERMISSIONS.has(permission)) return false;
+    return permission !== 'media' || (mediaGrants.has(details?.mediaType)
+      && (!details.securityOrigin || isTrustedAppUrl(details.securityOrigin)));
+  });
 
   appSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const requestingUrl = details?.requestingUrl || webContents.getURL();
-    callback(
-      isTrustedAppUrl(webContents.getURL())
-      && isTrustedAppUrl(requestingUrl)
-      && details?.isMainFrame === true
-      && (permission !== 'media' || details?.userGesture === true)
-      && ALLOWED_PERMISSIONS.has(permission)
-    );
+    if (!trustedMainFrame(webContents, details) || !ALLOWED_PERMISSIONS.has(permission)) {
+      callback(false);
+      return;
+    }
+    if (permission !== 'media') {
+      callback(true);
+      return;
+    }
+    // Electron does not expose a user gesture for getUserMedia requests:
+    // scope these to the app's main document and ask through native UI.
+    const requested = details.mediaTypes;
+    if (!isTrustedAppUrl(details.requestingUrl) || !isTrustedAppUrl(details.securityOrigin)
+      || !Array.isArray(requested) || !requested.length
+      || requested.some(kind => kind !== 'audio' && kind !== 'video')) {
+      callback(false);
+      return;
+    }
+
+    const generation = documentGeneration;
+    const stillCurrent = () => generation === documentGeneration && !window.isDestroyed()
+      && trustedMainFrame(webContents, details);
+    const authorize = async () => {
+      if (!stillCurrent()) return false;
+      const resources = requested.includes('audio') && requested.includes('video') ? 'микрофон и камеру'
+        : requested.includes('audio') ? 'микрофон' : 'камеру';
+      const result = await dialog.showMessageBox(window, {
+        type: 'question',
+        title: 'Доступ к устройствам',
+        message: `Разрешить Coiny использовать ${resources}?`,
+        buttons: ['Разрешить', 'Не разрешать'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true
+      });
+      if (result.response !== 0 || !stillCurrent()) return false;
+      for (const kind of requested) mediaGrants.add(kind);
+      return true;
+    };
+    const decision = consentQueue.then(authorize).catch(() => false);
+    consentQueue = decision.then(() => undefined);
+    void decision.then(callback);
   });
 
   appSession.setDisplayMediaRequestHandler(chooseDisplaySource, { useSystemPicker: true });
@@ -211,5 +254,6 @@ app.on('activate', () => {
 module.exports = {
   isSafeExternalUrl,
   isTrustedAppUrl,
-  resolveAppAsset
+  resolveAppAsset,
+  configureSessionSecurity
 };

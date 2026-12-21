@@ -59,6 +59,7 @@ export default function ChatArea() {
     retrySendMessage,
     deleteFailedMessage,
     loadOlderMessages,
+    markMessagesAsRead,
     messagePagination,
     isChatLoading,
     historyLoadStatus,
@@ -195,6 +196,7 @@ export default function ChatArea() {
     isSyncing,
     messagePagination,
     loadOlderMessages,
+    markMessagesAsRead,
   });
 
   const search = useChatSearch({ activeChat, scrollToMessage: scroll.scrollMessageIntoView });
@@ -210,11 +212,11 @@ export default function ChatArea() {
     sendMessage,
     replyingTo,
     setReplyingTo,
-    isBlocked: Boolean(editingMessage || sending),
+    isBlocked: Boolean(editingMessage || sending || !canPost || !canSendMedia || recipientMissingE2EE),
     fileInputRef,
   });
 
-  const recorder = useMediaRecorder({ uploading, onRecorded: uploadAndSendRecord });
+  const recorder = useMediaRecorder({ uploading, onRecorded: uploadAndSendRecord, scopeKey: draftOwner });
   const { cancelRecording } = recorder;
 
   // Leaving a chat (or account) abandons in-progress composer work.
@@ -233,8 +235,7 @@ export default function ChatArea() {
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
     }
-    cancelRecording();
-  }, [activeChat?.id, currentUser?.id, cancelRecording]);
+  }, [activeChat?.id, currentUser?.id]);
 
   // The scroll-to-bottom button floats above the composer, whose height varies.
   useEffect(() => {
@@ -406,6 +407,7 @@ export default function ChatArea() {
           onPrevMatch={search.handlePrevMatch}
           onNextMatch={search.handleNextMatch}
           onClose={search.handleCloseSearch}
+          partialHistory={messagePagination?.[activeChat.id]?.hasMore === true}
         />
       )}
       {!isOnline && (
@@ -518,6 +520,7 @@ export default function ChatArea() {
         handlePointerMove: recorder.handlePointerMove,
         handlePointerUp: recorder.handlePointerUp,
         handlePointerCancel: recorder.handlePointerCancel,
+        handleRecordActivation: recorder.handleRecordActivation,
         videoPreviewRef: recorder.videoPreviewRef,
         footerRef,
         textareaRef,

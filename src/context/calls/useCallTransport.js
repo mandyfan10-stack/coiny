@@ -9,6 +9,8 @@ import { CALL_AUDIO_CONSTRAINTS } from './voiceEnhancement';
 import { startAudioAnalyzer } from './audioAnalyzer';
 import { attachRemoteAudioElement } from './mediaTrackHelpers';
 
+export const MEDIA_SUBSCRIPTION_TIMEOUT_MS = 12_000;
+
 /** One media lifetime per account/call. Profile and crypto callback updates do
  * not close a working transport; all asynchronous work is session-scoped. */
 export function useCallTransport(options) {
@@ -16,7 +18,7 @@ export function useCallTransport(options) {
   latest.current = options;
   const reconcileMembershipRef = useRef(null);
   const membersKey = JSON.stringify((options.callChatRef.current?.members || []).map(member => member.id).sort());
-  const { status, callId, userId, teardownMedia, endCallLocally } = options;
+  const { status, callId, transportAttempt, userId, teardownMedia, endCallLocally } = options;
 
   useEffect(() => {
     resetIceConfiguration();
@@ -34,6 +36,10 @@ export function useCallTransport(options) {
     const peerId = refs.callStateRef.current.otherUserId;
     let active = true;
     let subscribed = false;
+    let everSubscribed = false;
+    let setupFailed = false;
+    let subscriptionRevision = 0;
+    let subscriptionTimer;
     let channel = null;
     let localStream = null;
     let configuration = null;
@@ -62,10 +68,14 @@ export function useCallTransport(options) {
       lifetime.ended.add(id);
       if (lifetime.ended.size > 32) lifetime.ended.delete(lifetime.ended.values().next().value);
     };
-    const live = () => active && latest.current.userId === selfId;
+    const live = () => active && latest.current.userId === selfId && latest.current.callId === callId
+      && latest.current.status === 'connected' && latest.current.transportAttempt === transportAttempt;
     const members = () => latest.current.callChatRef.current?.members || [];
     const isMember = id => id !== selfId && members().some(member => member.id === id);
-    const setCall = update => { if (live()) refs.setCallState(update); };
+    const setCall = update => {
+      if (live()) refs.setCallState(previous =>
+        previous.callId === callId && previous.status === 'connected' ? update(previous) : previous);
+    };
     const participants = update => { if (live()) refs.setGroupCallParticipants(update); };
     const delay = (fn, ms) => {
       const timer = setTimeout(() => { timers.delete(timer); if (live()) fn(); }, ms);
@@ -82,9 +92,10 @@ export function useCallTransport(options) {
       const pcs = group ? Object.values(refs.pcsRef.current) : [refs.pcRef.current].filter(Boolean);
       const connected = pcs.some(pc => pc.connectionState === 'connected')
         || (group && subscribed && localStream && pcs.length === 0);
-      const failed = pcs.length > 0 && pcs.every(pc => pc.connectionState === 'failed' || pc.connectionState === 'closed'
-        || peerStates.get(pc) === 'failed');
-      setCall(previous => ({ ...previous, webrtcState: connected ? 'connected' : failed ? 'failed' : 'connecting' }));
+      const failed = setupFailed || (pcs.length > 0 && pcs.every(pc => pc.connectionState === 'failed' || pc.connectionState === 'closed'
+        || peerStates.get(pc) === 'failed'));
+      setCall(previous => ({ ...previous, transportSetupFailed: setupFailed,
+        webrtcState: connected ? 'connected' : failed ? 'failed' : 'connecting' }));
     };
     const ensureParticipant = id => {
       const member = members().find(item => item.id === id);
@@ -289,21 +300,52 @@ export function useCallTransport(options) {
         if (live()) refs.setCallQuality({ peers: peers.filter(Boolean) });
       } finally { qualityBusy = false; }
     };
+    const reportInitialSubscriptionFailure = () => {
+      if (!live() || everSubscribed) return;
+      setupFailed = true;
+      updateState();
+    };
+    const publishGroupPresence = async (revision, retries = 2) => {
+      if (!live() || !subscribed || revision !== subscriptionRevision) return;
+      let result;
+      try {
+        result = await channel.track({ id: selfId, sessionId: callId, name: refs.currentUserRef.current?.name || 'Вы',
+          avatar: refs.currentUserRef.current?.avatar, muted: refs.callStateRef.current.muted });
+      } catch { result = 'error'; }
+      if (!live() || !subscribed || revision !== subscriptionRevision) return;
+      const warning = 'Не удалось обновить список участников звонка.';
+      if (result === 'ok') refs.setMediaError(previous => previous === warning ? null : previous);
+      else if (retries > 0) delay(() => { void publishGroupPresence(revision, retries - 1); }, 1_500);
+      else refs.setMediaError(warning);
+    };
     const initialize = async () => {
       let captured = null;
-      // Start both preparations together, but still clean up a late microphone
-      // grant if the call ends while the ICE request is in flight.
-      const capture = navigator.mediaDevices.getUserMedia({ audio: CALL_AUDIO_CONSTRAINTS }).then(stream => {
-        if (!live()) stream.getTracks().forEach(track => track.stop());
-        else captured = stream;
-        return stream;
-      });
+      let mediaReady = false;
+      let abandoned = false;
       try {
+        const devices = navigator.mediaDevices;
+        if (typeof devices?.getUserMedia !== 'function') throw new Error('Microphone capture is unavailable.');
+        // Stop late grants after the user has left, switched calls, or the
+        // other preparation step has failed.
+        const capture = devices.getUserMedia({ audio: CALL_AUDIO_CONSTRAINTS }).then(stream => {
+          if (!live() || abandoned) stream.getTracks().forEach(track => track.stop());
+          else captured = stream;
+          return stream;
+        });
         [configuration] = await Promise.all([refreshIceConfiguration({ allowDirectConnection: true, cacheKey: selfId }), capture]);
         if (!live()) { captured?.getTracks().forEach(track => track.stop()); return; }
+        if (!captured?.getAudioTracks().some(track => track.readyState === 'live')) throw new Error('No live microphone track.');
+        mediaReady = true;
         localStream = captured;
         refs.localStreamRef.current = localStream;
         localStream.getAudioTracks().forEach(track => { track.enabled = !refs.callStateRef.current.muted; });
+        if (group) {
+          const user = refs.currentUserRef.current;
+          participants(previous => previous.some(item => item.id === selfId) ? previous : [...previous, {
+            id: selfId, name: 'Вы', avatar: user?.avatar || '👤', avatarColor: user?.avatarColor || user?.avatar_color,
+            muted: refs.callStateRef.current.muted, speaking: false, videoStream: null
+          }]);
+        }
         refs.audioAnalyzersRef.current.local = startAudioAnalyzer(localStream, speaking => {
           setCall(previous => previous.isLocalSpeaking === speaking ? previous : { ...previous, isLocalSpeaking: speaking });
           participants(previous => previous.map(item => item.id === selfId ? { ...item, speaking } : item));
@@ -326,6 +368,7 @@ export function useCallTransport(options) {
         });
         refs.activeCallChannelRef.current = channel;
         if (!group) addPeer(peerId);
+        subscriptionTimer = delay(reportInitialSubscriptionFailure, MEDIA_SUBSCRIPTION_TIMEOUT_MS);
         if (group) channel
           .on('presence', { event: 'sync' }, () => {
             if (!live() || !subscribed) return;
@@ -373,17 +416,25 @@ export function useCallTransport(options) {
             if (!live()) return;
             if (group) { if (isMember(payload?.senderId)) endPeerLifetime(payload.senderId, payload); }
             else if ((!payload?.callId || payload.callId === callId)
-              && (!payload?.senderId || payload.senderId === peerId)) endCallLocally();
+              && (!payload?.senderId || payload.senderId === peerId)) endCallLocally(callId);
           })
           .subscribe(async state => {
             if (!live()) return;
+            const revision = ++subscriptionRevision;
             subscribed = state === 'SUBSCRIBED';
-            if (!subscribed) return; // A signaling outage must preserve working media.
+            if (!subscribed) {
+              // Give a failed join a retry action, without dropping established RTP.
+              if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(state)) reportInitialSubscriptionFailure();
+              return;
+            }
+            everSubscribed = true;
+            setupFailed = false;
+            clearTimeout(subscriptionTimer);
+            timers.delete(subscriptionTimer);
+            updateState();
             try {
               if (group) {
-                await channel.track({ id: selfId, sessionId: callId, name: refs.currentUserRef.current?.name || 'Вы',
-                  avatar: refs.currentUserRef.current?.avatar, muted: refs.callStateRef.current.muted });
-                if (!live()) return;
+                void publishGroupPresence(revision);
                 await channel.send({ type: 'broadcast', event: 'join-group-call', payload: { senderId: selfId, sessionId: callId } });
               } else {
                 const engine = sessions.get(peerId);
@@ -398,10 +449,12 @@ export function useCallTransport(options) {
         timers.add(interval);
         void sampleQuality();
       } catch {
+        abandoned = true;
         captured?.getTracks().forEach(track => track.stop());
         if (!live()) return;
-        refs.setMediaError('Не удалось подготовить звонок. Проверьте доступ к микрофону и подключение.');
-        endCallLocally();
+        if (!mediaReady) latest.current.onMicrophoneFailure(callId,
+          'Не удалось включить микрофон. Проверьте доступ и подключение устройства.');
+        else reportInitialSubscriptionFailure();
       }
     };
     void initialize();
@@ -418,7 +471,7 @@ export function useCallTransport(options) {
       refs.setCallQuality({ peers: [] });
       teardownMedia();
     };
-  }, [status, callId, userId, teardownMedia, endCallLocally]);
+  }, [status, callId, transportAttempt, userId, teardownMedia, endCallLocally]);
 
   useEffect(() => {
     reconcileMembershipRef.current?.();

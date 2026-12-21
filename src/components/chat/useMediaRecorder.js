@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getSupportedRecordingMimeTypes, normalizeRecordingMimeType } from '../../utils/mediaRecording';
 import {
   RECORD_HOLD_DELAY_MS,
@@ -18,7 +18,7 @@ function stopTracks(stream) {
  * recording. While held, swiping left cancels and swiping up locks hands-free
  * recording. `onRecorded(blob, mode)` receives the finished, non-empty blob.
  */
-export default function useMediaRecorder({ uploading, onRecorded }) {
+export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
   const [recordMode, setRecordMode] = useState('voice');
   const [isRecording, setIsRecording] = useState(false);
   const [isRecordingStarting, setIsRecordingStarting] = useState(false);
@@ -28,12 +28,12 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
   const [isLockActive, setIsLockActive] = useState(false);
 
   const isRecordingRef = useRef(false);
-  isRecordingRef.current = isRecording;
-  const onRecordedRef = useRef(onRecorded);
-  onRecordedRef.current = onRecorded;
+  const scopeRef = useRef({ key: scopeKey });
+  if (scopeRef.current.key !== scopeKey) scopeRef.current = { key: scopeKey };
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const holdTimeoutRef = useRef(null);
-  const mediaChunksRef = useRef([]);
   const mediaRecorderRef = useRef(null);
   const streamRef = useRef(null);
   const recordingTimerRef = useRef(null);
@@ -59,14 +59,14 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     const handleGlobalPointerUp = (event) => recordPointerUpHandlerRef.current?.(event);
     const handleGlobalPointerCancel = (event) => recordPointerCancelHandlerRef.current?.(event);
 
+    mountedRef.current = true;
     window.addEventListener('pointermove', handleGlobalPointerMove, { passive: false });
     window.addEventListener('pointerup', handleGlobalPointerUp);
     window.addEventListener('pointercancel', handleGlobalPointerCancel);
 
-    return () => {
-      window.removeEventListener('pointermove', handleGlobalPointerMove);
-      window.removeEventListener('pointerup', handleGlobalPointerUp);
-      window.removeEventListener('pointercancel', handleGlobalPointerCancel);
+    const cleanupRecorder = () => {
+      mountedRef.current = false;
+      generationRef.current++;
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       if (holdTimeoutRef.current) clearTimeout(holdTimeoutRef.current);
       const recorder = mediaRecorderRef.current;
@@ -80,6 +80,15 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
         }
       }
       stopTracks(streamRef.current);
+      streamRef.current = null;
+      mediaRecorderRef.current = null;
+    };
+
+    return () => {
+      window.removeEventListener('pointermove', handleGlobalPointerMove);
+      window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleGlobalPointerCancel);
+      cleanupRecorder();
     };
   }, []);
 
@@ -142,8 +151,12 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     throw lastRecorderError || new Error('MediaRecorder is unavailable');
   };
 
-  const startRecording = async (mode) => {
-    if (isRecordingStartingRef.current || isRecordingRef.current) return;
+  const startRecording = async (mode, scope, deliver, lockOnStart = false) => {
+    if (scopeRef.current !== scope || isRecordingStartingRef.current || mediaRecorderRef.current) return;
+    const generation = ++generationRef.current;
+    const isCurrent = () => (
+      mountedRef.current && scopeRef.current === scope && generationRef.current === generation
+    );
 
     isRecordingStartingRef.current = true;
     setIsRecordingStarting(true);
@@ -153,7 +166,7 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
 
       // Permission prompts on mobile can outlive the original press. Never begin a
       // recording after the user has already released or cancelled that gesture.
-      if (pointerReleasedRef.current || isCancelledRef.current) {
+      if (!isCurrent() || pointerReleasedRef.current || isCancelledRef.current) {
         stopTracks(stream);
         return;
       }
@@ -162,7 +175,7 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
 
       if (mode === 'video') {
         setTimeout(() => {
-          if (!videoPreviewRef.current) return;
+          if (!isCurrent() || streamRef.current !== stream || !videoPreviewRef.current) return;
           try {
             videoPreviewRef.current.srcObject = stream;
             videoPreviewRef.current.play().catch(error => console.error('Preview play failed', error));
@@ -173,7 +186,6 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
       }
 
       const chunks = [];
-      mediaChunksRef.current = chunks;
       const recorder = createRecorder(stream, mode);
 
       recorder.ondataavailable = (event) => {
@@ -182,6 +194,7 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
 
       recorder.onstop = async () => {
         stopTracks(stream);
+        if (!isCurrent()) return;
         streamRef.current = null;
         mediaRecorderRef.current = null;
         isRecordingRef.current = false;
@@ -196,7 +209,11 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
           return;
         }
 
-        await onRecordedRef.current(blob, mode);
+        try {
+          await deliver(blob, mode, isCurrent);
+        } catch (error) {
+          if (isCurrent()) console.error('Failed to deliver recording:', error);
+        }
       };
 
       mediaRecorderRef.current = recorder;
@@ -204,11 +221,16 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
 
       isRecordingRef.current = true;
       setIsRecording(true);
+      if (lockOnStart) {
+        isLockedRef.current = true;
+        setIsRecordingLocked(true);
+      }
       isRecordingStartingRef.current = false;
       setIsRecordingStarting(false);
       setRecordDuration(0);
       startDurationTimer();
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('Failed to start recording:', err);
       stopTracks(streamRef.current);
       streamRef.current = null;
@@ -216,42 +238,60 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
       alert('Не удалось получить доступ к микрофону/камере: ' + err.message);
       cleanupRecordingState();
     } finally {
-      if (!isRecordingRef.current) {
+      if (isCurrent() && !isRecordingRef.current) {
         isRecordingStartingRef.current = false;
         setIsRecordingStarting(false);
       }
     }
   };
 
+  const discardRecording = () => {
+    generationRef.current++;
+    isCancelledRef.current = true;
+    clearHoldTimeout();
+    stopDurationTimer();
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch (error) {
+          console.error('Error discarding media recorder:', error);
+        }
+      }
+    }
+    stopTracks(streamRef.current);
+    streamRef.current = null;
+    cleanupRecordingState();
+  };
+
   /** Finish the recording; with `isCancel` the captured media is discarded. */
   const stopRecordingAndSend = (isCancel = false) => {
-    if (isCancel) isCancelledRef.current = true;
+    if (isCancel) {
+      discardRecording();
+      return;
+    }
     stopDurationTimer();
-
     try {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        isRecordingRef.current = false;
+      if (mediaRecorderRef.current?.state !== 'inactive' && mediaRecorderRef.current) {
         mediaRecorderRef.current.stop();
-      } else {
-        stopTracks(streamRef.current);
-        cleanupRecordingState();
+      } else if (!mediaRecorderRef.current) {
+        discardRecording();
       }
     } catch (error) {
       console.error('Error stopping media recorder:', error);
-      try {
-        stopTracks(streamRef.current);
-      } catch (trackError) {
-        console.error('Error stopping tracks in fallback:', trackError);
-      }
-      cleanupRecordingState();
+      discardRecording();
     }
   };
   stopRecordingAndSendRef.current = stopRecordingAndSend;
 
-  /** Discard an in-progress recording (chat switch, starting an edit). */
-  const cancelRecording = useCallback(() => {
-    if (isRecordingRef.current) stopRecordingAndSendRef.current?.(true);
-  }, []);
+  const cancelRecording = useCallback(() => stopRecordingAndSendRef.current?.(true), []);
+  useLayoutEffect(() => {
+    cancelRecording();
+  }, [scopeKey, cancelRecording]);
 
   const pauseRecording = () => {
     try {
@@ -303,7 +343,7 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     if (event.button !== undefined && event.button !== 0) return;
     if (
       activeRecordPointerIdRef.current !== null ||
-      isRecordingRef.current ||
+      mediaRecorderRef.current ||
       isRecordingStartingRef.current ||
       uploading
     ) return;
@@ -326,9 +366,10 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
       console.error('Failed to capture recording pointer:', error);
     }
 
+    const scope = scopeRef.current;
     holdTimeoutRef.current = setTimeout(() => {
       holdTimeoutRef.current = null;
-      void startRecording(recordMode);
+      void startRecording(recordMode, scope, onRecorded);
     }, RECORD_HOLD_DELAY_MS);
   };
 
@@ -344,11 +385,8 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     });
 
     if (gesture.type === 'cancel') {
-      isCancelledRef.current = true;
-      pointerReleasedRef.current = true;
-      setLockHint(false);
-      clearHoldTimeout();
-      if (isRecordingRef.current) stopRecordingAndSend(true);
+      releaseRecordPointerCapture(event);
+      discardRecording();
     } else if (gesture.type === 'lock-hint' && gesture.active !== isLockActiveRef.current) {
       setLockHint(gesture.active);
     }
@@ -368,8 +406,8 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
       clearHoldTimeout();
       setRecordMode(toggleRecordMode);
     } else if (isRecordingStartingRef.current && !isRecordingRef.current) {
-      // startRecording will stop the late stream as soon as permission resolves.
-      return;
+      // Releasing the pointer cancels the outstanding permission request.
+      discardRecording();
     } else if (isRecordingRef.current) {
       if (isLockActiveRef.current) {
         isLockedRef.current = true;
@@ -385,11 +423,17 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     if (event.pointerId !== activeRecordPointerIdRef.current) return;
     event.preventDefault();
     releaseRecordPointerCapture(event);
-    activeRecordPointerIdRef.current = null;
-    pointerReleasedRef.current = true;
-    isCancelledRef.current = true;
-    clearHoldTimeout();
-    if (isRecordingRef.current) stopRecordingAndSend(true);
+    discardRecording();
+  };
+
+  const handleRecordActivation = event => {
+    // Assistive activation/Enter/Space do not create a pointer gesture. Start
+    // hands-free; the existing pause, send and discard buttons are keyboardable.
+    if (event.detail !== 0 || uploading || activeRecordPointerIdRef.current !== null ||
+        mediaRecorderRef.current || isRecordingStartingRef.current) return;
+    pointerReleasedRef.current = false;
+    isCancelledRef.current = false;
+    void startRecording(recordMode, scopeRef.current, onRecorded, true);
   };
 
   recordPointerMoveHandlerRef.current = handlePointerMove;
@@ -414,5 +458,6 @@ export default function useMediaRecorder({ uploading, onRecorded }) {
     handlePointerMove,
     handlePointerUp,
     handlePointerCancel,
+    handleRecordActivation,
   };
 }

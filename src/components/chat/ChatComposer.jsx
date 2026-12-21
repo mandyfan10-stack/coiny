@@ -46,6 +46,7 @@ export default function ChatComposer({
   handlePointerMove,
   handlePointerUp,
   handlePointerCancel,
+  handleRecordActivation,
   videoPreviewRef,
   footerRef,
   textareaRef,
@@ -130,6 +131,7 @@ export default function ChatComposer({
                     className="record-control-btn btn-trash"
                     onClick={() => stopRecordingAndSend(true)}
                     label="Удалить запись"
+                    autoFocus
                   >
                     <Trash2 size={18} />
                   </IconButton>
@@ -171,7 +173,7 @@ export default function ChatComposer({
                     type="button"
                     className="input-action-btn"
                     onClick={() => fileInputRef.current?.click()}
-                    label="Прикрепить изображение или файл"
+                    label="Прикрепить фото, видео или аудио"
                     disabled={uploading}
                   >
                     {uploading ? (
@@ -212,17 +214,17 @@ export default function ChatComposer({
                   </IconButton>
 
                   <MediaPickerPanel
-                    emojiOnly={Boolean(editingMessage)}
+                    emojiOnly={Boolean(editingMessage || !canSendMedia)}
                     isOpen={showEmojiPicker}
                     onClose={() => setShowEmojiPicker(false)}
                     onSelectEmoji={handleEmojiClick}
                     onSelectSticker={(stickerTag, fileUrl) => {
-                      if (editingMessage) return;
+                      if (editingMessage || !canSendMedia) return;
                       sendMessage(stickerTag, replyingTo?.id, fileUrl);
                       setReplyingTo(null);
                     }}
                     onSelectGif={(gifUrl) => {
-                      if (editingMessage) return;
+                      if (editingMessage || !canSendMedia) return;
                       sendMessage('', replyingTo?.id, gifUrl);
                       setReplyingTo(null);
                     }}
@@ -263,6 +265,7 @@ export default function ChatComposer({
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerCancel}
+                onClick={handleRecordActivation}
                 onContextMenu={(event) => event.preventDefault()}
                 label={isRecordingStarting
                   ? 'Подготовка записи…'
