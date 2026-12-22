@@ -334,3 +334,28 @@ test('a focused chat marks an incoming row only after it enters the viewport', a
   await expect.poll(() => page.evaluate(() => window.__messengerTest.readAnchors.at(-1)))
     .toEqual({ chatId: 'a', id: 'arriving' });
 });
+
+test('older page reconciles cached IDs, newer local edits and in-flight receipts without duplicates', async ({ page }) => {
+  await openChat(page);
+  const old = message('older-edited', 'Закешированный текст');
+  const recent = { ...message('older-current', 'Новая локальная версия', 1), editedAt: '2026-10-06T14:00:00.123456Z' };
+  await complete(page, 'cache', 'a', [old, recent]);
+  await complete(page, 'network', 'a', Array.from({ length: 100 }, (_, i) => message('fresh-' + i, 'Новая ' + i, i + 2)));
+  await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+  await page.evaluate(() => { void window.__messengerTest.older('a'); });
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
+  const reaction = [{ emoji: '👍', users: ['peer'], count: 1 }];
+  const current = (await state(page)).chats[0].messages;
+  await page.evaluate(rows => window.__messengerTest.replaceMessages('a', rows),
+    current.map(m => m.id === old.id ? { ...m, reads: ['viewer'], reactions: reaction } : m));
+  await complete(page, 'network', 'a', [
+    { ...old, text: 'Правка с сервера', editedAt: '2026-10-06T14:00:00Z', reads: ['peer'] },
+    { ...recent, text: 'Устаревшая правка', editedAt: '2026-10-06T14:00:00.123455Z' }
+  ]);
+  await expect(page.locator('[data-message-id="older-edited"]')).toContainText('Правка с сервера');
+  const messages = (await state(page)).chats[0].messages;
+  expect(messages).toHaveLength(102);
+  expect(messages.find(m => m.id === old.id)).toMatchObject({ reactions: reaction, reads: expect.arrayContaining(['viewer', 'peer']) });
+  expect(messages.find(m => m.id === recent.id).text).toBe(recent.text);
+  await expect.poll(() => page.evaluate(async () => (await window.__messengerTest.cache.read()).find(m => m.id === 'older-edited')?.text)).toBe('Правка с сервера');
+});

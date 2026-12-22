@@ -47,7 +47,14 @@ export function useOfflineSync({
   sharedKeysCacheRef,
   setSharedKeysCache
 }) {
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [isOnline, setOnlineState] = useState(() => navigator.onLine);
+  // A queued effect can still see the previous render after a transport failure.
+  // Pause drains synchronously as well as updating the connectivity indicator.
+  const onlineRef = useRef(isOnline);
+  const setIsOnline = useCallback((connected) => {
+    onlineRef.current = connected;
+    setOnlineState(connected);
+  }, []);
   const [offlineQueue, setOfflineQueue] = useState([]);
   const [queueOwnerId, setQueueOwnerId] = useState(null);
   const queueRef = useRef([]);
@@ -120,20 +127,22 @@ export function useOfflineSync({
     const handleStorage = (event) => {
       if (event.key === QUEUE_CHANGE_KEY) void refreshQueue();
     };
-    const handleOnline = () => {
-      setIsOnline(true);
-      void refreshQueue();
+    const handleConnectivity = () => {
+      const connected = navigator.onLine;
+      setIsOnline(connected);
+      if (connected) void refreshQueue();
     };
-    const handleOffline = () => setIsOnline(false);
     window.addEventListener('storage', handleStorage);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleConnectivity);
+    window.addEventListener('offline', handleConnectivity);
+    // Recover transitions between first render (or sign-in) and subscription.
+    setIsOnline(navigator.onLine);
     return () => {
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleConnectivity);
+      window.removeEventListener('offline', handleConnectivity);
     };
-  }, [userId, isCurrentSession, refreshQueue, updateQueue]);
+  }, [userId, isCurrentSession, refreshQueue, updateQueue, setIsOnline]);
 
   const enqueueOfflineMessage = useCallback(async (item, message) => {
     if (!userId || !isCurrentSession()) return false;
@@ -146,6 +155,12 @@ export function useOfflineSync({
 
   const syncOfflineMessages = useCallback(() => {
     if (!userId || !isCurrentSession() || !dataService.isLive()) return Promise.resolve();
+    // A render or an online event may lag the browser's current snapshot.
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      return Promise.resolve();
+    }
+    if (!onlineRef.current) return Promise.resolve();
     if (syncRef.current) {
       runAgainRef.current = true;
       return syncRef.current;
@@ -168,6 +183,12 @@ export function useOfflineSync({
             return false;
           }
           if (item.isFailed || !chat) return false;
+          // Connectivity can also change while waiting for IndexedDB or a tab's lock.
+          if (!navigator.onLine) {
+            setIsOnline(false);
+            return true;
+          }
+          if (!onlineRef.current) return true;
           let delivered;
           try {
             delivered = await processOfflineQueueItem(item, {
@@ -234,7 +255,7 @@ export function useOfflineSync({
       }
     });
     return sync;
-  }, [userId, isCurrentSession, refreshQueue, updateQueue, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
+  }, [userId, isCurrentSession, refreshQueue, updateQueue, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache, setIsOnline]);
 
   latestSyncRef.current = syncOfflineMessages;
 
@@ -258,7 +279,7 @@ export function useOfflineSync({
         void syncOfflineMessages();
       }
     } catch (error) { console.error('Failed to retry the queued message:', error); }
-  }, [userId, isCurrentSession, syncOfflineMessages, setChats, updateQueue]);
+  }, [userId, isCurrentSession, syncOfflineMessages, setChats, updateQueue, setIsOnline]);
 
   const deleteFailedMessage = useCallback(async (optimisticId) => {
     const queued = queueRef.current.find((item) => item.optimisticId === optimisticId);
@@ -288,7 +309,7 @@ export function useOfflineSync({
     if (!navigator.onLine) return;
     const timer = setTimeout(() => { if (navigator.onLine) setIsOnline(true); }, 5000);
     return () => clearTimeout(timer);
-  }, [chats, userId, queueOwnerId, offlineQueue, isOnline, syncOfflineMessages]);
+  }, [chats, userId, queueOwnerId, offlineQueue, isOnline, syncOfflineMessages, setIsOnline]);
 
   return {
     isOnline, setIsOnline, offlineQueue, enqueueOfflineMessage,

@@ -14,6 +14,7 @@ import { isUnreadIncoming } from '../../utils/chatReadState.js';
 import { compareMessages } from '../../utils/messageCursor.ts';
 import {
   saveCachedMessage,
+  cacheConfirmedEdit,
   deleteCachedMessage,
   updateCachedMessageFields
 } from '../../utils/indexedDbHelper';
@@ -271,7 +272,9 @@ export function useChatRealtime({
           .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (payload) => {
             if (disposed) return;
             const deletedMsgId = payload.old.id;
-            deleteCachedMessage(deletedMsgId);
+            const chatId = payload.old.chat_id || chatsRef.current.find(chat =>
+              chat.messages.some(message => message.id === deletedMsgId))?.id;
+            void deleteCachedMessage(deletedMsgId, chatId, currentUser.id);
             setChats((prevChats) => prevChats.map((chat) => {
               const removed = chat.messages.find((message) => message.id === deletedMsgId);
               if (!removed) return chat;
@@ -292,9 +295,9 @@ export function useChatRealtime({
             setChats(previous => previous.map(item => item.id === row.chat_id ? { ...item,
               messages: item.messages.map(message => {
                 if (message.id !== row.id) return message;
-                const updated = { ...message, replyTo: row.reply_to ?? null, read: message.read || row.read, reactions: row.reactions || [] };
-                updateCachedMessageFields(row.id, updated);
-                return updated;
+                const fields = { replyTo: row.reply_to ?? null, read: message.read || row.read, reactions: row.reactions || [] };
+                updateCachedMessageFields(row.id, fields);
+                return { ...message, ...fields };
               }) } : item));
             if (row.edited_at && row.edited_at !== existing.editedAt) {
               const key = await resolveSharedKey({ chatId: row.chat_id, chat, currentUserId: currentUser.id,
@@ -304,12 +307,11 @@ export function useChatRealtime({
               const fields = { text: decoded.text, media: decoded.media, isLocked: decoded.isLocked,
                 forwardedFrom: decoded.forwardedFrom, editedAt: row.edited_at };
               if (disposed) return;
+              void cacheConfirmedEdit(row.chat_id, currentUser.id, row.id, fields);
               setChats(previous => previous.map(item => item.id === row.chat_id ? { ...item,
                 messages: item.messages.map(message => {
                   if (message.id !== row.id) return message;
-                  const updated = preferMessageBody(message, { ...message, ...fields });
-                  updateCachedMessageFields(row.id, updated);
-                  return updated;
+                  return preferMessageBody(message, { ...message, ...fields });
                 }) } : item));
             }
           })

@@ -25,6 +25,25 @@ function readStateForViewer(message, viewerId, live) {
   return live ? { ...message, readForViewer: Boolean(message.readForViewer || message.reads?.includes(viewerId)) } : message;
 }
 
+function reconcileConfirmed(existing, incoming) {
+  const confirmed = { ...incoming, isPending: false, isOptimistic: false, isFailed: false };
+  if (!existing) return confirmed;
+  const keepLocalBody = (!existing.isLocked || incoming.isLocked) && !hasNewerMessageRevision(incoming, existing);
+  return {
+    ...existing,
+    ...confirmed,
+    text: keepLocalBody ? existing.text : incoming.text,
+    editedAt: keepLocalBody ? existing.editedAt : incoming.editedAt,
+    forwardedFrom: keepLocalBody ? existing.forwardedFrom : incoming.forwardedFrom,
+    media: keepLocalBody ? existing.media : incoming.media,
+    isLocked: keepLocalBody ? existing.isLocked : incoming.isLocked,
+    read: Boolean(existing.read || incoming.read),
+    readForViewer: existing.readForViewer || incoming.readForViewer,
+    reads: [...new Set([...(existing.reads || []), ...(incoming.reads || [])])],
+    reactions: incoming.reactions ?? existing.reactions
+  };
+}
+
 /**
  * Load / paginate chat list and message history with E2EE decrypt.
  */
@@ -356,25 +375,7 @@ export function useChatLoader({
         const existingMessages = Array.isArray(c.messages) ? c.messages : [];
         const existingById = new Map(existingMessages.map((m) => [m.id, m]));
 
-        const merged = decryptedMsgs.map((incoming) => {
-          const confirmed = { ...incoming, isPending: false, isOptimistic: false, isFailed: false };
-          const existing = existingById.get(incoming.id);
-          if (!existing) return confirmed;
-          const keepLocalBody = (!existing.isLocked || incoming.isLocked) && !hasNewerMessageRevision(incoming, existing);
-          return {
-            ...existing,
-            ...confirmed,
-            text: keepLocalBody ? existing.text : incoming.text,
-            editedAt: keepLocalBody ? existing.editedAt : incoming.editedAt,
-            forwardedFrom: keepLocalBody ? existing.forwardedFrom : incoming.forwardedFrom,
-            media: keepLocalBody ? existing.media : incoming.media,
-            isLocked: keepLocalBody ? existing.isLocked : incoming.isLocked,
-            read: Boolean(existing.read || incoming.read),
-            readForViewer: existing.readForViewer || incoming.readForViewer,
-            reads: [...new Set([...(existing.reads || []), ...(incoming.reads || [])])],
-            reactions: incoming.reactions ?? existing.reactions
-          };
-        });
+        const merged = decryptedMsgs.map(incoming => reconcileConfirmed(existingById.get(incoming.id), incoming));
 
         const incomingIds = new Set(decryptedMsgs.map((m) => m.id));
 
@@ -469,6 +470,7 @@ export function useChatLoader({
         return 0;
       }
 
+      const baseline = new Map(chat.messages.map(message => [message.id, message]));
       const olderRaw = await dataService.loadChatMessages(chatId, 30, oldestCursor);
       if (!isCurrentSession()) return 0;
       if (!Array.isArray(olderRaw)) throw new Error('Некорректный ответ сервера при загрузке истории.');
@@ -484,16 +486,23 @@ export function useChatLoader({
       });
 
       const decrypted = await Promise.all(
-        older.map((message) => decryptMessageFields(message, sharedKey, chat.type === 'personal'))
+        older.map((message) => decryptMessageFields(readStateForViewer(message, currentUserId, dataService.isLive()), sharedKey, chat.type === 'personal'))
       );
       if (!isCurrentSession()) return 0;
 
       setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
         if (c.id !== chatId || !isCurrentSession()) return c;
         const currentMessages = Array.isArray(c.messages) ? c.messages : [];
-        const known = new Set(currentMessages.map((message) => message.id));
-        const candidates = [...decrypted.filter((message) => !known.has(message.id)), ...currentMessages].sort(compareMessages);
-        const finalMessages = preserveMessageRevisions(c.messages || [], candidates);
+        const byId = new Map(currentMessages.map(message => [message.id, message]));
+        for (const incoming of decrypted) {
+          const existing = byId.get(incoming.id);
+          // Don't resurrect a row removed, or roll back reactions received, while the page was in flight.
+          if (!existing && baseline.has(incoming.id)) continue;
+          const confirmed = reconcileConfirmed(existing, incoming);
+          if (existing && baseline.get(incoming.id)?.reactions !== existing.reactions) confirmed.reactions = existing.reactions;
+          byId.set(incoming.id, confirmed);
+        }
+        const finalMessages = preserveMessageRevisions(currentMessages, [...byId.values()].sort(compareMessages));
         saveCachedMessagesBatch(chatId, finalMessages, currentUserId);
         return { ...c, messages: finalMessages };
       }));

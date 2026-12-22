@@ -38,6 +38,7 @@ dataService.fetchProfile = async (id) => {
   return { id, display_name: id, username: id, ...(keys ? { has_e2ee: true, public_key: id === 'story-peer' ? keys.peerPublic : keys.ownerPublic } : {}) };
 };
 dataService.fetchChats = (owner) => request('chats', owner);
+dataService.fetchUnreadChatCounts = async () => new Map();
 dataService.loadChatMessages = (chatId, limit) => request('messages', controller.auth.currentUser?.id, chatId, limit);
 dataService.fetchStickers = async () => [];
 dataService.fetchStories = async () => storyMode ? [{ id: 'peer-story', user_id: 'story-peer', profiles: { display_name: 'Автор истории' }, media: '/code_story.png', created_at: new Date().toISOString() }] : [];

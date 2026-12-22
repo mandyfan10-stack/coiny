@@ -52,6 +52,24 @@ test('edits update the same bubble, retain the draft and keep failed edit text',
  await expect(input(page)).toHaveValue('Не потерять при ошибке');
  await expect(page.locator('[data-message-id="one"]')).toContainText('Исправленный текст');
 });
+test('confirmed edit survives legacy-only fallback without touching another account', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const cache = await import('/src/utils/indexedDbHelper.js');
+    const row = window.__messageOperations.chats[0].messages[0];
+    await cache.saveCachedMessages('source', [row], 'self'); // older cache format only
+    await cache.saveCachedMessagesBatch('source', [{ ...row, text: 'Чужой кеш' }], 'other');
+  });
+  await action(page, 'one', 'Изменить');
+  await input(page).fill('Изменено в кеше');
+  await page.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  await expect(page.locator('[data-message-id="one"]')).toContainText('Изменено в кеше');
+  await expect.poll(() => page.evaluate(async () => {
+    const cache = await import('/src/utils/indexedDbHelper.js');
+    return Promise.all(['self', 'other'].map(async owner => (await cache.getCachedMessagesForChat('source', owner))[0]?.text));
+  })).toEqual(['Изменено в кеше', 'Чужой кеш']);
+});
+
 test('forwarding multiple messages preserves order, origin, comment and source drafts', async ({ page }) => {
  await open(page); await input(page).fill('Сохранить исходный черновик');
  await action(page, 'one', 'Выбрать');
@@ -308,4 +326,130 @@ test('selected image fits beside the round marker on low screens and clicking it
   await expect(toolbar.getByRole('button',{name:'Переслать'})).toBeDisabled();
   await expect(page.getByRole('dialog',{name:'Просмотр изображения'})).toHaveCount(0);
  }
+});
+
+test('delete keeps the bubble and both caches until confirmed, then clears the last row after retry', async ({ page }) => {
+ let attempts = 0;
+ await page.route('**/rest/v1/rpc/remove_chat_message', async route => {
+   expect(route.request().postDataJSON()).toEqual({ p_message_id: 'one' });
+   attempts++;
+   await route.fulfill({ status: attempts === 1 ? 503 : 204, contentType: 'application/json',
+     body: attempts === 1 ? JSON.stringify({ message: 'Fixture temporarily unavailable' }) : '' });
+ });
+ await open(page);
+ await page.evaluate(async () => {
+   const cache = await import('/src/utils/indexedDbHelper.js');
+   const row = window.__messageOperations.chats[0].messages[0];
+   await cache.saveCachedMessagesBatch('source', [row], 'self');
+   await cache.saveCachedMessages('source', [row], 'other');
+ });
+ const ids = () => page.evaluate(async () => {
+   const cache = await import('/src/utils/indexedDbHelper.js');
+   return Promise.all([cache.getCachedMessagesForChat('source', 'self'),
+     cache.getCachedMessages('source', 'self'), cache.getCachedMessages('source', 'other')])
+     .then(groups => groups.map(rows => rows.map(row => row.id)));
+ });
+ await action(page, 'one', 'Удалить');
+ await expect(page.getByRole('alert')).toContainText('Не удалось подтвердить удаление');
+ await expect(page.locator('[data-message-id="one"]')).toBeVisible();
+ expect(await ids()).toEqual([['one'], ['one'], ['one']]);
+ await action(page, 'one', 'Удалить');
+ await expect(page.locator('[data-message-id="one"]')).toHaveCount(0);
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ expect(attempts).toBe(2);
+ await page.reload();
+ await expect(input(page)).toBeVisible();
+ expect(await ids()).toEqual([[], [], ['one']]);
+});
+
+test('scoped deletion removes legacy-only messages without touching a different owner or chat', async ({ page }) => {
+ await open(page);
+ const result = await page.evaluate(async () => {
+   const cache = await import('/src/utils/indexedDbHelper.js');
+   const row = window.__messageOperations.chats[0].messages[0];
+   await cache.saveCachedMessagesBatch('target', [row], 'other');
+   await cache.saveCachedMessages('source', [row], 'self');
+   await cache.saveCachedMessages('target', [row], 'self');
+   await cache.deleteCachedMessage(row.id, 'source', 'self');
+   return Promise.all([cache.getCachedMessagesForChat('source', 'self'),
+     cache.getCachedMessagesForChat('target', 'self'), cache.getCachedMessagesForChat('target', 'other')])
+     .then(groups => groups.map(rows => rows.map(message => message.id)));
+ });
+ expect(result).toEqual([[], ['one'], ['one']]);
+});
+
+async function persistedDraft(page, chatId) {
+ return page.evaluate(async id => {
+  const { loadChatDrafts } = await import('/src/utils/indexedDbHelper.js');
+  return (await loadChatDrafts('self'))[id];
+ }, chatId);
+}
+
+for (const identical of [false, true]) {
+ test(`older tab sending must preserve newer persisted revision (same text: ${identical})`, async ({ page, context }) => {
+  await open(page);
+  await input(page).fill('Исходный текст');
+  await expect.poll(async () => (await persistedDraft(page, 'source'))?.text).toBe('Исходный текст');
+  const before = (await persistedDraft(page, 'source')).revision;
+  const other = await context.newPage();
+  await open(other);
+  await expect(input(other)).toHaveValue('Исходный текст');
+  await input(other).fill('Промежуточный текст');
+  const latest = identical ? 'Исходный текст' : 'Новая версия';
+  await input(other).fill(latest);
+  await expect.poll(async () => {
+   const saved = await persistedDraft(other, 'source');
+   return saved?.text === latest && saved.revision !== before;
+  }).toBe(true);
+  const updated = await persistedDraft(other, 'source');
+  await input(page).press('Enter');
+  await expect(page.locator('.message-text').filter({ hasText: 'Исходный текст' })).toHaveCount(1);
+  // Wait for acknowledgement cleanup, not only the optimistic message bubble.
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.drafts?.source?.revision)).toBe(updated.revision);
+  await expect(input(page)).toHaveValue(latest);
+  await other.reload(); await expect(input(other)).toHaveValue(latest);
+  expect((await persistedDraft(other, 'source')).revision).toBe(updated.revision);
+ });
+}
+
+test('late acceptance clears only the origin revision after switching chats', async ({ page }) => {
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await input(page).fill('Уже отправлено'); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => !!window.__messageOperations.releaseSend)).toBe(true);
+ await select(page, 'target'); await input(page).fill('Черновик соседнего чата');
+ await page.evaluate(() => window.__messageOperations.releaseSend());
+ await expect.poll(() => persistedDraft(page, 'source')).toBeUndefined();
+ await expect(input(page)).toHaveValue('Черновик соседнего чата');
+ await select(page, 'source'); await expect(input(page)).toHaveValue('');
+ await page.reload(); await expect(input(page)).toHaveValue('');
+ await select(page, 'target'); await expect(input(page)).toHaveValue('Черновик соседнего чата');
+});
+
+test('legacy persisted draft without revision loads and clears after acceptance', async ({ page }) => {
+ await open(page);
+ await page.evaluate(async () => {
+  // No revision matches a draft created by an earlier release.
+  const { saveChatDraft } = await import('/src/utils/indexedDbHelper.js');
+  await saveChatDraft('self', 'source', { text: 'Старый формат', replyTo: null });
+ });
+ await page.reload(); await expect(input(page)).toHaveValue('Старый формат');
+ await input(page).press('Enter'); await expect(input(page)).toHaveValue('');
+ await expect.poll(() => persistedDraft(page, 'source')).toBeUndefined();
+});
+
+test('editing the origin draft while send is pending keeps the newer revision', async ({ page }) => {
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await input(page).fill('Первый текст'); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => !!window.__messageOperations.releaseSend)).toBe(true);
+ // The composer is read-only while sending; re-open the origin while its
+ // delayed acknowledgement is still pending.
+ await select(page, 'target'); await expect(input(page)).toHaveValue('');
+ await select(page, 'source'); await expect(input(page)).toBeEditable();
+ await input(page).fill('Следующий текст');
+ await page.evaluate(() => window.__messageOperations.releaseSend());
+ await expect(page.locator('.message-text').filter({ hasText: 'Первый текст' })).toHaveCount(1);
+ await expect.poll(async () => (await persistedDraft(page, 'source'))?.text).toBe('Следующий текст');
+ await page.reload(); await expect(input(page)).toHaveValue('Следующий текст');
 });

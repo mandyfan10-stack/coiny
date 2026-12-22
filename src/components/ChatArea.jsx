@@ -43,7 +43,7 @@ export default function ChatArea() {
     sendMessage,
     editMessage,
     drafts: storedDrafts,
-    updateDraft,
+    updateDraft, acknowledgeDraft,
     draftError,
     deleteMessage,
     toggleReaction,
@@ -291,6 +291,15 @@ export default function ChatArea() {
     focusComposer();
   };
   const cancelEdit = () => { setEditingMessage(null); setOperationError(''); };
+  const handleDelete = async (chatId, messageId) => {
+    const scope = draftOwner;
+    setOperationError('');
+    try {
+      await deleteMessage(chatId, messageId);
+    } catch {
+      if (operationScope.current === scope) setOperationError('Не удалось подтвердить удаление. Проверьте соединение и попробуйте ещё раз.');
+    }
+  };
   const beginForward = message => { setShowMsgActionsId(null); setForwarding([message]); };
   const toggleSelection = message => setSelection(previous => {
     const next = new Set(previous || []);
@@ -318,7 +327,9 @@ export default function ChatArea() {
       } else {
         const result = await sendMessage(submitted, submittedReply?.id);
         if (result === false) throw new Error('Не удалось отправить сообщение. Текст сохранён в черновике.');
-        if (operationScope.current === scope) {
+        if (acknowledgeDraft) {
+          await acknowledgeDraft(activeChat.id, draft.revision);
+        } else if (operationScope.current === scope) {
           // Keep anything typed while the send was in flight.
           const latest = draftRef.current.value;
           writeDraft({ text: latest.text === submitted ? '' : latest.text,
@@ -451,7 +462,7 @@ export default function ChatArea() {
               onSelect: toggleSelection,
               selectionMode: isSelecting,
               setOpenedImageUrl,
-              deleteMessage,
+              deleteMessage: handleDelete,
               toggleReaction,
               retrySendMessage,
               deleteFailedMessage,

@@ -10,6 +10,7 @@ import {
   saveOfflineAttachment,
   deleteOfflineAttachment,
   saveCachedMessage,
+  cacheConfirmedEdit,
   deleteCachedMessage,
   updateCachedMessageFields
 } from '../../utils/indexedDbHelper';
@@ -442,7 +443,7 @@ export function useChatActions({
           }
         }
         if (!isCurrentSession()) return false;
-        deleteCachedMessage(messageId);
+        deleteCachedMessage(messageId, targetChatId, currentUser.id);
         setChats((prevChats) => prevChats.map((chat) => chat.id === targetChatId ? {
           ...chat, messages: chat.messages.filter((message) => message.id !== messageId || !message.isOptimistic)
         } : chat));
@@ -499,12 +500,11 @@ export function useChatActions({
     const edited = await dataService.editMessage(message.id, wireText, message.editedAt || null);
     if (!isCurrentSession()) return false;
     const fields = { text, editedAt: edited.edited_at };
+    void cacheConfirmedEdit(chatId, currentUser.id, message.id, fields);
     setChats(previous => previous.map(item => item.id === chatId ? { ...item,
       messages: item.messages.map(old => {
         if (old.id !== message.id) return old;
-        const updated = preferMessageBody(old, { ...old, ...fields });
-        updateCachedMessageFields(message.id, updated).catch(() => {});
-        return updated;
+        return preferMessageBody(old, { ...old, ...fields });
       }) } : item));
     return true;
   }, [currentUser, isCurrentSession, chats, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
@@ -539,19 +539,15 @@ export function useChatActions({
   }, [currentUser, isCurrentSession, chats, sendMessage, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
 
   const deleteMessage = useCallback(async (chatId, messageId) => {
-    try {
-      deleteCachedMessage(messageId);
-      await dataService.deleteMessage(messageId);
-      setChats((prevChats) => prevChats.map((c) => {
-        if (c.id === chatId) {
-          return { ...c, messages: c.messages.filter((m) => m.id !== messageId) };
-        }
-        return c;
-      }));
-    } catch (e) {
-      console.error(e);
-    }
-  }, [setChats]);
+    if (!currentUser || !chatId || !messageId || !isCurrentSession()) return;
+    await dataService.deleteMessage(messageId);
+    if (!isCurrentSession()) return;
+    await deleteCachedMessage(messageId, chatId, currentUser.id);
+    if (!isCurrentSession()) return;
+    setChats(previous => previous.map(chat => chat.id === chatId
+      ? { ...chat, messages: chat.messages.filter(message => message.id !== messageId) }
+      : chat));
+  }, [currentUser, isCurrentSession, setChats]);
 
   const toggleReaction = useCallback(async (chatId, messageId, emoji) => {
     if (!isAllowedReactionEmoji(emoji)) return;

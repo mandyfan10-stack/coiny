@@ -6,6 +6,7 @@ import {
   generateOfflineQueueKey
 } from './offlineQueueCrypto.js';
 import { compareMessages } from './messageCursor.ts';
+import { preferMessageBody } from './messageContent.ts';
 import { retainCachedMessage } from './messageHistory.js';
 
 const DB_NAME = 'CoinyOfflineDB';
@@ -577,7 +578,7 @@ export async function saveCachedMessagesBatch(chatId, messages, userId, snapshot
     const generation = databaseGeneration;
     const db = await initOfflineDB();
     assertDatabaseGeneration(generation);
-    const tx = db.transaction(MESSAGES_CACHE_V2_STORE_NAME, 'readwrite');
+    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME], 'readwrite');
     const store = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
 
     if (snapshot) {
@@ -598,11 +599,10 @@ export async function saveCachedMessagesBatch(chatId, messages, userId, snapshot
         store.put(norm);
       }
     }
+    // Queue both writes together: an older batch must not overwrite the legacy
+    // snapshot after a newer delete has committed to the relational store.
+    tx.objectStore(MESSAGES_CACHE_STORE_NAME).put(legacySnapshot(messages), `chat-messages:${userContext(userId)}:${chatId}`);
     await transactionComplete(tx);
-
-    // Also update legacy store for backwards compatibility
-    assertDatabaseGeneration(generation);
-    await saveCachedMessages(chatId, messages, userId);
   } catch (err) {
     console.warn('Failed to save messages batch in IndexedDB:', err);
   }
@@ -716,12 +716,33 @@ export async function getCachedMessagesBeforeTimestamp(chatId, beforeTimestamp, 
 /**
  * Delete a single cached message by message ID
  */
-export async function deleteCachedMessage(messageId) {
-  if (!messageId || typeof indexedDB === 'undefined') return;
+export async function deleteCachedMessage(messageId, chatId, userId) {
+  if (!messageId || !userId || typeof indexedDB === 'undefined') return;
   try {
+    const generation = databaseGeneration;
     const db = await initOfflineDB();
-    const tx = db.transaction(MESSAGES_CACHE_V2_STORE_NAME, 'readwrite');
-    tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME).delete(String(messageId));
+    assertDatabaseGeneration(generation);
+    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME], 'readwrite');
+    const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
+    const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
+    const owner = userContext(userId);
+    const id = String(messageId);
+    const request = cache.get(id);
+    request.onsuccess = () => {
+      const row = request.result;
+      const owned = row?.userId === owner;
+      // Some realtime DELETE payloads contain the primary key only.
+      const chat = chatId || (owned && row.chatId);
+      if (!chat) return;
+      if (owned && row.chatId === String(chat)) cache.delete(id);
+      const key = `chat-messages:${owner}:${chat}`;
+      const snapshot = legacy.get(key);
+      snapshot.onsuccess = () => {
+        if (Array.isArray(snapshot.result) && snapshot.result.some(item => item.id === id)) {
+          legacy.put(snapshot.result.filter(item => item.id !== id), key);
+        }
+      };
+    };
     await transactionComplete(tx);
   } catch (err) {
     console.warn('Failed to delete cached message:', err);
@@ -745,6 +766,30 @@ export async function updateCachedMessageFields(messageId, updates) {
     await transactionComplete(tx);
   } catch (err) {
     console.warn('Failed to update cached message fields:', err);
+  }
+}
+
+/** Update a confirmed edit in both account-scoped caches, including legacy-only chats. */
+export async function cacheConfirmedEdit(chatId, userId, messageId, fields) {
+  if (!chatId || !userId || !messageId || !fields.editedAt || typeof indexedDB === 'undefined') return;
+  try {
+    const generation = databaseGeneration;
+    const db = await initOfflineDB();
+    assertDatabaseGeneration(generation);
+    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME], 'readwrite');
+    const modern = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
+    const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
+    const owner = userContext(userId);
+    const key = `chat-messages:${owner}:${chatId}`;
+    const [row, history] = await Promise.all([requestResult(modern.get(String(messageId))), requestResult(legacy.get(key))]);
+    const apply = old => preferMessageBody(old, { ...old, ...fields });
+    if (row?.userId === owner && row.chatId === String(chatId)) modern.put(apply(row));
+    if (Array.isArray(history) && history.some(m => m.id === messageId)) {
+      legacy.put(history.map(m => m.id === messageId ? apply(m) : m), key);
+    }
+    await transactionComplete(tx);
+  } catch (error) {
+    console.warn('Failed to cache confirmed message edit:', error);
   }
 }
 
@@ -1103,6 +1148,13 @@ export async function clearMediaAndMessageCache() {
   }
 }
 
+function legacySnapshot(messages) {
+  return messages.slice(-100).map(message => ({
+    ...message,
+    timestamp: message.timestamp instanceof Date ? message.timestamp.toISOString() : message.timestamp
+  }));
+}
+
 /**
  * Persists up to 100 recent messages for a chat to IndexedDB (legacy fallback)
  */
@@ -1111,11 +1163,7 @@ export async function saveCachedMessages(chatId, messages, userId) {
   if (typeof indexedDB === 'undefined') return;
   const context = `chat-messages:${userContext(userId)}:${chatId}`;
   try {
-    const trimmed = messages.slice(-100).map((m) => ({
-      ...m,
-      timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : m.timestamp
-    }));
-    await putStoreValue(MESSAGES_CACHE_STORE_NAME, context, trimmed);
+    await putStoreValue(MESSAGES_CACHE_STORE_NAME, context, legacySnapshot(messages));
   } catch (err) {
     console.warn('Failed to cache messages in IndexedDB:', err);
   }
@@ -1161,7 +1209,38 @@ export async function saveChatDraft(userId, chatId, draft) {
   if (!draft?.text && !draft?.replyTo) return deleteStoreValue(DRAFT_STORE_NAME, id);
   const encrypted = await encryptOfflineQueuePayload(draft, await getLocalCryptoKey(), `draft:${id}`);
   assertDatabaseGeneration(generation);
-  return putStoreValue(DRAFT_STORE_NAME, id, encrypted);
+  return putStoreValue(DRAFT_STORE_NAME, id, { ...encrypted, revision: draft.revision });
+}
+
+// Old clients wrote no revision. The existing per-write IV identifies those
+// records too, without rewriting drafts during load.
+const draftRevision = record => record.revision ?? record.iv;
+
+async function decodeDraft(record, key, id) {
+  const draft = await decryptOfflineQueuePayload(record, key, `draft:${id}`);
+  return { ...draft, revision: draftRevision(record) };
+}
+
+// Compare and delete within ONE readwrite transaction. Another tab's newer
+// draft (even the same text typed again) must survive a late acknowledgement.
+export async function consumeChatDraft(userId, chatId, revision) {
+  if (!userId || !chatId || !revision) throw new Error('Missing draft revision');
+  const id = JSON.stringify([userId, chatId]);
+  const generation = databaseGeneration;
+  const db = await initOfflineDB();
+  assertDatabaseGeneration(generation);
+  const tx = db.transaction(DRAFT_STORE_NAME, 'readwrite');
+  const store = tx.objectStore(DRAFT_STORE_NAME);
+  const read = store.get(id);
+  let replacement;
+  read.onsuccess = () => {
+    const record = read.result;
+    if (!record) return;
+    if (draftRevision(record) === revision) store.delete(id);
+    else replacement = record;
+  };
+  await transactionComplete(tx);
+  return replacement ? decodeDraft(replacement, await getLocalCryptoKey(), id) : null;
 }
 export async function loadChatDrafts(userId) {
   if (!userId) return {};
@@ -1172,7 +1251,7 @@ export async function loadChatDrafts(userId) {
   const entries = await Promise.all(keys.map(async (id, index) => {
     const [owner, chatId] = JSON.parse(id);
     if (owner !== userId) return null;
-    const draft = await decryptOfflineQueuePayload(records[index], key, `draft:${id}`);
+    const draft = await decodeDraft(records[index], key, id);
     return [chatId, draft];
   }));
   return Object.fromEntries(entries.filter(Boolean));

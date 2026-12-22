@@ -115,14 +115,14 @@ test('useChatLoader implements instant 0ms chat list startup and SWR message hyd
 
 test('useChatRealtime immediately updates IndexedDB cache on INSERT, UPDATE, and DELETE', () => {
   assert.match(useChatRealtimeCode, /saveCachedMessage\(formattedMsg,\s*newMsg\.chat_id,\s*currentUser\.id\)/);
-  assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId\)/);
+  assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId,\s*chatId,\s*currentUser\.id\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(row\.id/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(existing\.id,\s*fields\)/);
 });
 
 test('useChatActions writes optimistic and confirmed messages to cache', () => {
   assert.match(useChatActionsCode, /saveCachedMessage\(optimisticMsg,\s*targetChatId,\s*currentUser\.id\)/);
-  assert.match(useChatActionsCode, /deleteCachedMessage\(messageId\)/);
+  assert.match(useChatActionsCode, /await dataService\.deleteMessage\(messageId\);\s*if \(!isCurrentSession\(\)\) return;\s*await deleteCachedMessage\(messageId,\s*chatId,\s*currentUser\.id\)/);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*reactions:/);
   assert.match(useChatActionsCode, /const fields = \{ readForViewer: true/);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(message\.id, fields\)/);
