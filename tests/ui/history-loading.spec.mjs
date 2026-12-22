@@ -359,3 +359,29 @@ test('older page reconciles cached IDs, newer local edits and in-flight receipts
   expect(messages.find(m => m.id === recent.id).text).toBe(recent.text);
   await expect.poll(() => page.evaluate(async () => (await window.__messengerTest.cache.read()).find(m => m.id === 'older-edited')?.text)).toBe('Правка с сервера');
 });
+
+test('an active history reply cannot restore a known message removed while it was in flight', async ({ page }) => {
+  await openChat(page);
+  const old = message('deleted', 'Удалили во время загрузки');
+  const keep = message('kept', 'Это сообщение остаётся', 1);
+  const newRow = message('unseen', 'Ещё не загружено', 2);
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', [old, keep]);
+  await expect(page.getByText(old.text, { exact: true })).toBeVisible();
+  await page.evaluate(() => { void window.__messengerTest.load('a'); });
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
+  // Model the state/cache transition of a confirmed deletion while the SELECT is still in flight.
+  await page.evaluate(async ({ old, keep }) => {
+    const { deleteCachedMessage } = await import('/src/utils/indexedDbHelper.js');
+    await deleteCachedMessage(old.id, 'a', 'messenger-self');
+    window.__messengerTest.replaceMessages('a', [keep]);
+  }, { old, keep });
+  await expect(page.getByText(old.text, { exact: true })).toHaveCount(0);
+  await complete(page, 'network', 'a', [old, keep, newRow]);
+  await expect(page.getByText(newRow.text, { exact: true })).toBeVisible();
+  await expect(page.getByText(old.text, { exact: true })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => {
+    const { cache } = window.__messengerTest;
+    return Promise.all([cache.read(), cache.legacy()]).then(groups => groups.map(rows => rows.map(row => row.id)));
+  })).toEqual([['kept', 'unseen'], ['kept', 'unseen']]);
+});

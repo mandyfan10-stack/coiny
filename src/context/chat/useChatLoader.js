@@ -375,9 +375,18 @@ export function useChatLoader({
         const existingMessages = Array.isArray(c.messages) ? c.messages : [];
         const existingById = new Map(existingMessages.map((m) => [m.id, m]));
 
-        const merged = decryptedMsgs.map(incoming => reconcileConfirmed(existingById.get(incoming.id), incoming));
-
-        const incomingIds = new Set(decryptedMsgs.map((m) => m.id));
+        // This response cannot establish the continued existence of a known
+        // row removed while its SELECT was in flight. Keep the server cursor
+        // from the unfiltered page so a removal never skips the next page.
+        const merged = decryptedMsgs.flatMap(incoming => {
+          const existing = existingById.get(incoming.id);
+          if (!existing && request.baselineIds.has(incoming.id) && !request.pendingIds.has(incoming.id)) {
+            snapshot.ids.delete(incoming.id);
+            return [];
+          }
+          return [reconcileConfirmed(existing, incoming)];
+        });
+        const incomingIds = new Set(merged.map((m) => m.id));
 
         // Seamless Merge: preserve older history already in memory so SWR doesn't truncate chat
         const olderHistory = existingMessages.filter(

@@ -542,11 +542,12 @@ export function useChatActions({
     if (!currentUser || !chatId || !messageId || !isCurrentSession()) return;
     await dataService.deleteMessage(messageId);
     if (!isCurrentSession()) return;
-    await deleteCachedMessage(messageId, chatId, currentUser.id);
-    if (!isCurrentSession()) return;
-    setChats(previous => previous.map(chat => chat.id === chatId
+    // Mark the confirmed removal in memory before yielding to IndexedDB: a
+    // delayed history response must not enqueue another cache write for it.
+    setChats(previous => !isCurrentSession() ? previous : previous.map(chat => chat.id === chatId
       ? { ...chat, messages: chat.messages.filter(message => message.id !== messageId) }
       : chat));
+    await deleteCachedMessage(messageId, chatId, currentUser.id);
   }, [currentUser, isCurrentSession, setChats]);
 
   const toggleReaction = useCallback(async (chatId, messageId, emoji) => {

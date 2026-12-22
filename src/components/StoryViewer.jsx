@@ -12,6 +12,7 @@ import {
   Send
 } from 'lucide-react';
 import useResolvedMedia from '../hooks/useResolvedMedia';
+import useOverlayFocus from '../hooks/useOverlayFocus';
 import { personAvatarFallback } from '../context/chat/avatarFallback';
 import { triggerHaptic } from '../hooks/useMessageTouch';
 
@@ -240,37 +241,22 @@ export default function StoryViewer() {
     }
   }, [activeStoryId, viewStory]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    if (!activeStoryId) return;
+  const dialogRef = useRef(null);
+  useOverlayFocus(Boolean(activeStoryId && displayStory), dialogRef, handleClose, '.current-user-story');
 
-    const handleKeyDown = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setIsManualPaused((prev) => !prev);
-      } else if (e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L') {
-        e.preventDefault();
-        handleNext();
-      } else if (
-        e.key === 'ArrowLeft' ||
-        e.key === 'j' ||
-        e.key === 'J' ||
-        e.key === 'h' ||
-        e.key === 'H'
-      ) {
-        e.preventDefault();
-        handlePrev();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        handleClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeStoryId, handleNext, handlePrev, handleClose]);
+  // Keep navigation local. A focused button owns Space, and the reply field
+  // owns its editing keys; Escape is handled by the overlay focus boundary.
+  const handleStoryKeyDown = (e) => {
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
+        e.target.closest('input, textarea, [contenteditable="true"]')) return;
+    if (e.code === 'Space' && !e.target.closest('button')) {
+      e.preventDefault(); setIsManualPaused(prev => !prev);
+    } else if (['ArrowRight', 'l', 'L'].includes(e.key)) {
+      e.preventDefault(); handleNext();
+    } else if (['ArrowLeft', 'j', 'J', 'h', 'H'].includes(e.key)) {
+      e.preventDefault(); handlePrev();
+    }
+  };
 
   // Pointer / Touch gestures
   const handlePointerDown = (e) => {
@@ -386,6 +372,7 @@ export default function StoryViewer() {
   return (
     <div
       className={`story-viewer-overlay ${activeStoryId ? 'open' : ''}`}
+      inert={!activeStoryId}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
     >
@@ -394,6 +381,8 @@ export default function StoryViewer() {
       {/* Story Container */}
       <div
         className="story-container"
+        ref={dialogRef} role="dialog" aria-modal="true" aria-label="Просмотр истории" tabIndex={-1}
+        onKeyDown={handleStoryKeyDown}
         onPointerDown={handlePointerDown}
       >
         {/* Top Progress Bars */}
@@ -429,6 +418,7 @@ export default function StoryViewer() {
             <button
               type="button"
               className="story-icon-btn"
+              data-overlay-initial-focus
               onClick={(e) => {
                 e.stopPropagation();
                 setIsManualPaused((prev) => !prev);

@@ -110,3 +110,66 @@ test('closed info cannot receive Tab or programmatic focus and becomes accessibl
   await page.getByRole('button', { name: 'Закрыть информацию' }).focus();
   await expect(page.getByRole('button', { name: 'Закрыть информацию' })).toBeFocused();
 });
+
+async function openOverlay(page, trigger, name) {
+  await trigger.focus();
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test('drawer owns keyboard focus, wraps both ways and restores the menu opener', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await ready(page, '?list');
+  const trigger = page.locator('.sidebar-menu-trigger');
+  const dialog = await openOverlay(page, trigger, 'Главное меню');
+  const close = dialog.getByRole('button', { name: 'Закрыть меню' });
+  await expect(close).toBeFocused();
+  const avatar = dialog.getByRole('button', { name: 'Загрузить фото профиля' });
+  await avatar.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('switch')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(avatar).toBeFocused();
+  await page.getByRole('button', { name: 'Поиск чатов', exact: true }).focus();
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.locator('.drawer-container').evaluate(node => node.closest('[inert]') !== null)).toBe(true);
+});
+
+test('drawer hands focus to a newly opened dialog', async ({ page }) => {
+  await ready(page, '?list');
+  const dialog = await openOverlay(page, page.locator('.sidebar-menu-trigger'), 'Главное меню');
+  await dialog.getByRole('button', { name: 'Создать группу' }).press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => page.locator('.new-chat-container').evaluate(node => node.contains(document.activeElement))).toBe(true);
+});
+
+test('story keeps focus inside, respects native Space and restores the opener from its reply field', async ({ page }) => {
+  await ready(page, '?list');
+  const trigger = page.getByRole('button', { name: /^История / }).first();
+  const dialog = await openOverlay(page, trigger, 'Просмотр истории');
+  const pause = dialog.getByRole('button', { name: 'Пауза', exact: true });
+  await expect(pause).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(dialog.getByRole('button', { name: 'Воспроизвести', exact: true })).toBeFocused();
+  const reply = dialog.getByRole('textbox', { name: 'Ответить на историю' });
+  await page.keyboard.press('Shift+Tab');
+  await expect(reply).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Воспроизвести', exact: true })).toBeFocused();
+  await reply.fill('Проверка');
+  await page.keyboard.press('ArrowLeft');
+  await expect(reply).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.locator('.story-container').evaluate(node => node.closest('[inert]') !== null)).toBe(true);
+  await trigger.press('Enter');
+  const close = page.getByRole('dialog', { name: 'Просмотр истории' }).getByRole('button', { name: 'Закрыть', exact: true });
+  await close.press('Space');
+  await expect(trigger).toBeFocused();
+});

@@ -626,14 +626,14 @@ export default function MessageBubble({
           {editable && <button type="button" className="hover-action-btn" title="Изменить" onClick={() => onEdit(msg)}><Pencil size={14}/></button>}
           {forwardable && <button type="button" className="hover-action-btn" title="Переслать" onClick={() => onForward(msg)}><Forward size={14}/></button>}
           {forwardable && onSelect && <button type="button" className="hover-action-btn" title="Выбрать" onClick={() => onSelect(msg)}><CheckSquare size={14}/></button>}
-          <button
+          {isMe && <button
             type="button"
             className="hover-action-btn delete"
             onClick={() => deleteMessage(activeChat.id, msg.id)}
             title="Удалить"
           >
             <Trash2 size={14} />
-          </button>
+          </button>}
 
           {/* Portal + fixed: not clipped/squeezed by chat scroll or content-visibility */}
           {isReactionOpen &&

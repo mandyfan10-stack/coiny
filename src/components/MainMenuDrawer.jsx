@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured } from '../supabaseClient';
@@ -16,6 +16,7 @@ import { personAvatarFallback } from '../context/chat/avatarFallback';
 import IconButton from './ui/IconButton';
 import Switch from './ui/Switch';
 import './MainMenuDrawer.css';
+import useOverlayFocus from '../hooks/useOverlayFocus';
 
 export default function MainMenuDrawer() {
   const {
@@ -74,16 +75,8 @@ export default function MainMenuDrawer() {
     isSwipeCloseGestureRef.current = false;
   };
 
-  // Close drawer on escape key
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isDrawerOpen) {
-        setIsDrawerOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDrawerOpen, setIsDrawerOpen]);
+  const closeDrawer = useCallback(() => setIsDrawerOpen(false), [setIsDrawerOpen]);
+  useOverlayFocus(Boolean(currentUser && isDrawerOpen), drawerRef, closeDrawer, '.sidebar-menu-trigger');
 
   const [isUploading, setIsUploading] = useState(false);
   const [isOpeningSaved, setIsOpeningSaved] = useState(false);
@@ -144,11 +137,12 @@ export default function MainMenuDrawer() {
   };
 
   return (
-    <div className={`drawer-overlay ${isDrawerOpen ? 'open' : ''}`} onClick={() => setIsDrawerOpen(false)}>
+    <div className={`drawer-overlay ${isDrawerOpen ? 'open' : ''}`} inert={!isDrawerOpen} onClick={closeDrawer}>
       <div
         className={`drawer-container ${isDrawerOpen ? 'open' : ''}`}
         onClick={(e) => e.stopPropagation()}
         ref={drawerRef}
+        role="dialog" aria-modal="true" aria-label="Главное меню" tabIndex={-1}
         onTouchStart={handleDrawerTouchStart}
         onTouchMove={handleDrawerTouchMove}
         onTouchEnd={handleDrawerTouchEnd}
@@ -171,7 +165,7 @@ export default function MainMenuDrawer() {
                 </div>
               )}
             </button>
-            <IconButton label="Закрыть меню" className="drawer-close-btn" onClick={() => setIsDrawerOpen(false)}>
+            <IconButton data-overlay-initial-focus label="Закрыть меню" className="drawer-close-btn" onClick={() => setIsDrawerOpen(false)}>
               <X size={18} />
             </IconButton>
           </div>

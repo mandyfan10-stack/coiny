@@ -8,15 +8,20 @@
    npm run release:verify -- v1.20.44
    ```
 
-2. Запустите полный локальный цикл проверок:
+## 2. Проверьте проект локально, без публикации
+
    ```bash
-   npm test
-   npm run typecheck
+   npm ci
    npm run lint
-   npm run deploy
+   npm run typecheck
+   npm test
+   npm run build
    ```
 
-2. Commit, tag, and push:
+   Сборка остаётся в `dist/`. Не используйте `npm run deploy` для проверки:
+   по умолчанию команда публикует сайт на GitHub Pages.
+
+## 3. Создайте и отправьте тег только для выпуска:
    ```bash
    git add .
    git commit -m "release: prepare v1.20.44"

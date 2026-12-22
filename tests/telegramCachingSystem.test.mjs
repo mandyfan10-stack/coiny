@@ -122,7 +122,11 @@ test('useChatRealtime immediately updates IndexedDB cache on INSERT, UPDATE, and
 
 test('useChatActions writes optimistic and confirmed messages to cache', () => {
   assert.match(useChatActionsCode, /saveCachedMessage\(optimisticMsg,\s*targetChatId,\s*currentUser\.id\)/);
-  assert.match(useChatActionsCode, /await dataService\.deleteMessage\(messageId\);\s*if \(!isCurrentSession\(\)\) return;\s*await deleteCachedMessage\(messageId,\s*chatId,\s*currentUser\.id\)/);
+  const deletion = useChatActionsCode.slice(useChatActionsCode.indexOf('const deleteMessage ='), useChatActionsCode.indexOf('const toggleReaction ='));
+  const serverAck = deletion.indexOf('await dataService.deleteMessage(messageId);');
+  const updateUi = deletion.indexOf('setChats(previous');
+  const cleanCache = deletion.indexOf('await deleteCachedMessage(messageId, chatId, currentUser.id);');
+  assert.ok(serverAck >= 0 && serverAck < updateUi && updateUi < cleanCache);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*reactions:/);
   assert.match(useChatActionsCode, /const fields = \{ readForViewer: true/);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(message\.id, fields\)/);

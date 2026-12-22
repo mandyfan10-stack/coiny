@@ -19,8 +19,55 @@ function belongsToRecipient(client, target) {
   });
 }
 
-self.addEventListener('install', () => { self.skipWaiting(); });
-self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+// Replaced only in production output. Dev and an unbuilt checkout stay push-only.
+const shell = /* COINY_OFFLINE_SHELL */ null;
+if (shell) {
+  const scope = self.registration.scope;
+  const prefix = 'coiny-shell:' + encodeURIComponent(scope) + ':';
+  const cacheName = prefix + shell.revision;
+  const urlOf = path => new URL(path, scope).href;
+  const snapshot = urlOf(shell.document);
+  const assets = new Set(shell.files.map(([path]) => urlOf(path)));
+  assets.delete(snapshot);
+
+  self.addEventListener('install', event => {
+    // All-or-nothing. The public, content-addressed shell is never an authenticated
+    // fetch of the current user's page. Reject redirects or mismatched deployments.
+    const requests = shell.files.map(([path, integrity]) => new Request(urlOf(path), {
+      integrity, credentials: 'omit', cache: 'reload', mode: 'same-origin', redirect: 'error'
+    }));
+    event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(requests)));
+    // No skipWaiting: an older running tab must not lose its matching shell.
+  });
+  self.addEventListener('activate', event => {
+    event.waitUntil((async () => {
+      for (const key of await caches.keys()) {
+        if (key.startsWith(prefix) && key !== cacheName) await caches.delete(key);
+      }
+      await self.clients.claim();
+    })());
+  });
+
+  self.addEventListener('fetch', event => {
+    const req = event.request;
+    if (req.method !== 'GET' || req.headers.has('authorization') || req.headers.has('range')) return;
+    if (req.mode === 'navigate') {
+      // Only the plain start page. Query-bearing callbacks and subroutes stay on the network.
+      if (req.url !== scope && req.url !== urlOf('index.html')) return;
+      event.respondWith(fetch(req).catch(async err => {
+        const response = await caches.match(snapshot, { cacheName });
+        if (response) return response;
+        throw err;
+      }));
+    } else if (assets.has(req.url)) {
+      // No runtime writes; only immutable files installed by this exact worker.
+      event.respondWith(caches.match(req.url, { cacheName }).catch(() => undefined).then(response => response || fetch(req)));
+    }
+  });
+} else {
+  self.addEventListener('install', () => { self.skipWaiting(); });
+  self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+}
 
 self.addEventListener('push', event => {
   if (!event.data) return;

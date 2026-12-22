@@ -42,3 +42,12 @@
 - Tier 3: Pairwise coverage of major feature interactions (≥12 tests)
 - Tier 4: ≥6 realistic application scenarios
 - **Total Minimum Target**: ~138+ touch test assertions integrated into `npm test`.
+
+### Cold offline PWA shell (local only)
+
+Run `node tests/pwa/offline.mjs` with Playwright Chromium installed (or set `CHROMIUM` to an executable).
+The runner builds two synthetic releases, serves both under a loopback `/Coiny/` path, closes the tab,
+cuts the actual server connection, clears/disables the HTTP cache and checks that a new tab renders Coiny.
+It also tests a partial release, worker upgrade with an existing tab, old-cache cleanup and exclusion of
+private API, media and query-bearing callback URLs. This is a shell regression test, not a promise that
+hosted sign-in or message delivery works without a network. Neither credentials nor a deployment are needed.

@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { offlineShell } from './scripts/offline-shell.mjs'
 import { existsSync, readFileSync } from 'fs'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -77,6 +78,7 @@ export default defineConfig(({ mode }) => {
   return {
   plugins: [
     react(),
+    offlineShell(),
     {
       name: 'coiny-security-headers',
       transformIndexHtml(html) {

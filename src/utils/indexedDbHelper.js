@@ -733,7 +733,25 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
       const owned = row?.userId === owner;
       // Some realtime DELETE payloads contain the primary key only.
       const chat = chatId || (owned && row.chatId);
-      if (!chat) return;
+      if (!chat) {
+        // An ID-only event can refer to an unopened chat that predates v2.
+        // Search only this owner's legacy snapshots. Legacy keys concatenate
+        // owner and chat with ':'; skip ambiguous keys rather than touch
+        // another account, and leave all other messages intact.
+        if (owner.includes(':')) return;
+        const prefix = `chat-messages:${owner}:`;
+        const scan = legacy.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        scan.onsuccess = () => {
+          const cursor = scan.result;
+          if (!cursor) return;
+          if (!cursor.key.slice(prefix.length).includes(':') && Array.isArray(cursor.value)
+            && cursor.value.some(item => item?.id === id)) {
+            cursor.update(cursor.value.filter(item => item?.id !== id));
+          }
+          cursor.continue();
+        };
+        return;
+      }
       if (owned && row.chatId === String(chat)) cache.delete(id);
       const key = `chat-messages:${owner}:${chat}`;
       const snapshot = legacy.get(key);

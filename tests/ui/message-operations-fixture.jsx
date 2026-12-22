@@ -36,7 +36,7 @@ supabase.channel = () => {
   subscribe: () => channel, unsubscribe: () => channels.delete(listeners) };
  channels.add(listeners); return channel;
 };
-control.emit = (table, event, row) => Promise.all([...channels].flat().filter(listener => listener.kind === 'postgres_changes' && listener.filter.table === table && listener.filter.event === event).map(listener => listener.callback({ new: row })));
+control.emit = (table, event, row) => Promise.all([...channels].flat().filter(listener => listener.kind === 'postgres_changes' && listener.filter.table === table && listener.filter.event === event).map(listener => listener.callback(event === 'DELETE' ? { old: row } : { new: row })));
 control.listenerCount = () => [...channels].flat().filter(listener => listener.filter.table === 'messages').length;
 dataService.sendMessage = async (chatId, senderId, text, replyTo, media, id) => {
  control.requests.push({ kind: 'send', chatId, senderId, text, replyTo, media, id });

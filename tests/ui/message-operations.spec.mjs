@@ -453,3 +453,42 @@ test('editing the origin draft while send is pending keeps the newer revision', 
  await expect.poll(async () => (await persistedDraft(page, 'source'))?.text).toBe('Следующий текст');
  await page.reload(); await expect(input(page)).toHaveValue('Следующий текст');
 });
+
+test('incoming messages have reply but not delete in the action menu', async ({ page }) => {
+ await open(page);
+ const bubble = page.locator('[data-message-id="two"] .message-bubble');
+ const desktop = await page.evaluate(() => matchMedia('(min-width:769px) and (hover:hover) and (pointer:fine)').matches);
+ if (desktop) await bubble.hover();
+ else await bubble.locator('.message-text [dir="auto"]').tap();
+ const menu = desktop ? page.locator('[data-message-actions-for="two"]') : page.getByRole('dialog', { name: 'Действия с сообщением' });
+ const role = desktop ? 'button' : 'menuitem';
+ await expect(menu.getByRole(role, { name: 'Ответить', exact: true })).toBeVisible();
+ // Inspect the same mounted toolbar atomically: a hover timeout unmounts
+ // the entire menu and would otherwise also satisfy a negative locator.
+ const labels = await menu.evaluate(node => [...node.querySelectorAll('button')]
+   .map(button => (button.title || button.textContent).trim()));
+ expect(labels).toContain('Ответить');
+ expect(labels).not.toContain('Удалить');
+});
+
+test('ID-only realtime deletion removes an unloaded legacy row for this owner only', async ({ page }) => {
+ await open(page);
+ await page.evaluate(async () => {
+  const cache = await import('/src/utils/indexedDbHelper.js');
+  const base = window.__messageOperations.chats[0].messages[0];
+  const row = { ...base, id: 'legacy-unloaded' }, keep = { ...base, id: 'legacy-keep' };
+  await cache.saveCachedMessages('target', [row, keep], 'self');
+  await cache.saveCachedMessages('target', [row, keep], 'self-other');
+  await cache.saveCachedMessages('target', [row, keep], 'self:other');
+  await cache.saveCachedMessagesBatch('another', [row], 'another-user');
+  window.__messageOperations.enableRealtime(null);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ await page.evaluate(() => window.__messageOperations.emit('messages', 'DELETE', { id: 'legacy-unloaded' }));
+ await expect.poll(() => page.evaluate(async () => {
+  const cache = await import('/src/utils/indexedDbHelper.js');
+  const result = await Promise.all(['self', 'self-other', 'self:other'].map(user => cache.getCachedMessages('target', user)));
+  result.push(await cache.getCachedMessagesForChat('another', 'another-user'));
+  return result.map(rows => rows.map(row => row.id));
+ })).toEqual([['legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded']]);
+});
