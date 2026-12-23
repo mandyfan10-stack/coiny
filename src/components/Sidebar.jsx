@@ -150,6 +150,7 @@ export default function Sidebar() {
   };
 
   // Filter chats by folder and query
+  const localQuery = searchQuery.trim().replace(/^@+/, '').toLowerCase();
   const filteredChats = chats.filter(chat => {
     // 1. Filter by Folder
     if (activeFolder === 'personal' && chat.type !== 'personal') return false;
@@ -157,11 +158,10 @@ export default function Sidebar() {
     if (activeFolder === 'channels' && chat.type !== 'channel') return false;
 
     // 2. Filter by Search Query
-    if (searchQuery.trim() === '') return true;
-    const query = searchQuery.toLowerCase().replace('@', '');
-    const nameMatch = chat.name.toLowerCase().includes(query);
-    const usernameMatch = chat.username && chat.username.toLowerCase().includes(query);
-    const msgMatch = chat.messages.some(m => typeof m.text === 'string' && m.text.toLowerCase().includes(query));
+    if (!localQuery) return true;
+    const nameMatch = chat.name.toLowerCase().includes(localQuery);
+    const usernameMatch = chat.username && chat.username.toLowerCase().includes(localQuery);
+    const msgMatch = chat.messages.some(m => typeof m.text === 'string' && m.text.toLowerCase().includes(localQuery));
     return nameMatch || usernameMatch || msgMatch;
   });
 

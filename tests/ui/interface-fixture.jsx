@@ -80,7 +80,7 @@ function Harness() {
   const updateMessages = (chatId, update) => setChats(previous => previous.map(item => item.id === chatId ? { ...item, messages: update(item.messages) } : item));
   const updateProfile = async patch => { setCurrentUser(previous => ({ ...previous, ...patch })); return { ...currentUser, ...patch }; };
   const value = {
-    ...ui, chats, activeChat, currentUser, renderAvatar, isOnline: true, onlineUsers: new Set([anna.id]),
+    ...ui, chats, setChats, activeChat, currentUser, renderAvatar, isOnline: true, onlineUsers: new Set([anna.id]),
     getChatStatus: item => item.type === 'group' ? '3 участника' : 'был(а) недавно',
     stories, activeStoryId, setActiveStoryId,
     typingStatuses: {}, installedStickers: [], isChatLoading: {}, isSyncing: {},

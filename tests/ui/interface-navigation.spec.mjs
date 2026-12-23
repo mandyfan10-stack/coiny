@@ -173,3 +173,19 @@ test('story keeps focus inside, respects native Space and restores the opener fr
   await close.press('Space');
   await expect(trigger).toBeFocused();
 });
+
+test('pasted chat queries trim outer whitespace and preserve an address inside message text', async ({ page }) => {
+  await ready(page, '?list');
+  await page.evaluate(() => window.__interfaceTest.setChats(chats => chats.map(chat =>
+    chat.id === 'design' ? { ...chat, messages: [...chat.messages, { id: 'mail', text: 'design@example.test', senderId: 'peer',
+      timestamp: '2026-10-18T10:00:00Z' }] } : chat
+  )));
+  const search = page.getByRole('searchbox', { name: 'Поиск чатов и сообщений' });
+  if (!(await search.isVisible())) await page.getByRole('button', { name: 'Поиск чатов', exact: true }).click();
+  await search.fill('  аНнА  ');
+  await expect(page.locator('[data-chat-id]')).toHaveCount(1);
+  await expect(page.locator('[data-chat-id="anna"]')).toBeVisible();
+  await search.fill('design@example.test');
+  await expect(page.locator('[data-chat-id="design"]')).toBeVisible();
+  await expect(page.locator('[data-chat-id]')).toHaveCount(1);
+});

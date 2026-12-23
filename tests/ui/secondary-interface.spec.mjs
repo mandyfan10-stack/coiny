@@ -258,3 +258,64 @@ test('a group owner can create a shareable invite from chat info', async ({ page
  await expect(info.locator('.info-item-value').filter({ hasText: /[?&]invite=preview-invite$/ })).toBeVisible();
  await expect(copy).toBeEnabled();
 });
+
+test('group owner removing a member can cancel or retry a failed removal without affecting other members', async ({ page }) => {
+ const calls = [];
+ const payload = { p_chat_id: 'design', p_profile_id: 'preview-anna', p_block_rejoin: false };
+ await page.route('**/rest/v1/rpc/remove_chat_member', async route => {
+  calls.push(route.request().postDataJSON());
+  await route.fulfill(calls.length === 1
+   ? { status: 400, json: { message: 'Fixture removal failed' } }
+   : { status: 200, json: true });
+ });
+ await ready(page);
+ await page.evaluate(() => {
+  window.__interfaceTest.setChats(chats => chats.map(chat => chat.id === 'design'
+   ? { ...chat, createdBy: 'preview-self', members: chat.members.map(member => member.id === 'preview-oleg'
+    ? { ...member, role: 'admin' } : member) } : chat));
+  window.__interfaceTest.openInfo();
+ });
+ const info = page.locator('.chat-info.open');
+ const member = name => info.locator('.info-member-row').filter({ has: page.getByText(name, { exact: true }) });
+ const anna = member('Анна');
+ const oleg = member('Олег');
+ const owner = member('Михаил');
+ const actions = anna.getByRole('button', { name: 'Действия' });
+ const remove = anna.getByRole('button', { name: 'Удалить участника' });
+ async function confirmRemoval(accept) {
+  const handled = page.waitForEvent('dialog').then(async dialog => {
+   const prompt = dialog.message();
+   if (accept) await dialog.accept(); else await dialog.dismiss();
+   expect(prompt).toContain('Удалить участника Анна');
+  });
+  await Promise.all([handled, remove.click()]);
+ }
+ await expect(owner).toContainText('Владелец (Вы)');
+ await expect(owner.getByRole('button', { name: 'Действия' })).toHaveCount(0);
+ await expect(oleg).toContainText('Админ');
+ await actions.click();
+ await expect(anna.getByRole('button', { name: 'Сделать админом' })).toBeVisible();
+
+ await confirmRemoval(false);
+ await expect(anna).toBeVisible();
+ expect(calls).toEqual([]);
+
+ await confirmRemoval(true);
+ await expect(info.getByRole('alert')).toHaveText('Не удалось сохранить изменение.');
+ expect(calls).toEqual([payload]);
+ await expect(anna).toBeVisible();
+
+ await actions.click();
+ await confirmRemoval(true);
+ await expect(anna).toHaveCount(0);
+ await expect(info.getByRole('alert')).toHaveCount(0);
+ await expect(info.locator('.info-member-row')).toHaveCount(2);
+ await expect(owner).toBeVisible();
+ await expect(oleg).toContainText('Админ');
+ expect(calls).toEqual([payload, payload]);
+
+ await page.evaluate(() => window.__interfaceTest.select('team'));
+ await expect(info).toContainText('Команда Coiny');
+ await expect(anna).toBeVisible();
+ await expect(info.getByRole('button', { name: 'Действия' })).toHaveCount(0);
+});
