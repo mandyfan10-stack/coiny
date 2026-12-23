@@ -21,6 +21,11 @@ export default function MessageList({
   bubbleProps,
 }) {
   const messages = activeChat.messages;
+  // Share one locale/zone snapshot for this render, not an Intl formatter per
+  // message. Re-rendering the list still picks up the browser's current zone.
+  const timeFormatter = messages.length
+    ? new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' })
+    : null;
   const firstUnreadIndex = getFirstUnreadIndex(messages, activeChat.unread_count, currentUser?.id);
 
   return (
@@ -50,6 +55,7 @@ export default function MessageList({
             )}
             <MessageBubble
               {...bubbleProps}
+              timeFormatter={timeFormatter}
               msg={msg}
               index={index}
               activeChat={activeChat}

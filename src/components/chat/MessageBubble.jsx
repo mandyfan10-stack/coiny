@@ -5,7 +5,6 @@ import {
   Trash2,
   Smile,
   Lock,
-  AlertCircle,
   Camera,
   Video,
   Mic,
@@ -27,6 +26,7 @@ import {
   DecryptedSticker
 } from './mediaPlayers';
 import MobileActionSheet from './MobileActionSheet';
+import FailedSendActions from './FailedSendActions';
 import useMessageTouch from '../../hooks/useMessageTouch';
 import { getMessageGrouping, getSenderColor } from '../../utils/messageGrouping';
 import { getMediaKindFromUrl } from '../../utils/mediaKindFromUrl';
@@ -34,14 +34,9 @@ import { getReplyType } from '../../utils/mobileActionSheetUtils';
 import './Message.css';
 import { canEditMessage } from '../../utils/messageContent.ts';
 
-
-function getFormatTime(dateObj) {
-  const d = new Date(dateObj);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
 export default function MessageBubble({
   msg,
+  timeFormatter,
   index,
   activeChat,
   currentUser,
@@ -325,13 +320,9 @@ export default function MessageBubble({
     if (!isMe) return null;
     if (msg.isFailed) {
       return (
-        <AlertCircle
-          className="seen-check failed"
-          style={{ width: '12px', height: '12px', color: '#f87171', cursor: 'pointer', pointerEvents: 'auto' }}
-          onClick={(e) => {
-            e.stopPropagation();
-            setRetryMenuMsgId(retryMenuMsgId === msg.id ? null : msg.id);
-          }}
+        <FailedSendActions bubbleRef={bubbleRef} open={retryMenuMsgId === msg.id}
+          onOpenChange={open => setRetryMenuMsgId(open ? msg.id : null)}
+          retry={() => retrySendMessage(msg.id)} discard={() => deleteFailedMessage(msg.id)}
         />
       );
     }
@@ -341,10 +332,15 @@ export default function MessageBubble({
     return <SingleCheck className="seen-check" style={{ width: '10px', height: '10px' }} />;
   };
 
+  const messageDate = new Date(msg.timestamp);
+  const messageMillis = messageDate.getTime();
+  // Intl.format throws for an invalid timestamp; keep the old display fallback.
+  const messageTime = Number.isNaN(messageMillis) ? messageDate.toString() : timeFormatter.format(messageDate);
+
   const renderMetadata = (extraClass = '') => (
     <span className={`bubble-metadata ${extraClass}`.trim()}>
       {msg.editedAt && <span className="message-edited">изменено</span>}
-      <span className="message-time">{getFormatTime(msg.timestamp)}</span>
+      <span className="message-time">{messageTime}</span>
       {isMe && <span className="check-icons">{renderStatusIcons()}</span>}
     </span>
   );
@@ -354,7 +350,7 @@ export default function MessageBubble({
   const renderMetadataSpacer = () => (
     <span className="bubble-metadata-spacer" aria-hidden="true">
       {msg.editedAt && <span>изменено</span>}
-      <span>{getFormatTime(msg.timestamp)}</span>
+      <span>{messageTime}</span>
       {isMe && <span style={{ width: msg.isFailed ? 12 : 10 }} />}
     </span>
   );
@@ -370,7 +366,7 @@ export default function MessageBubble({
         if (forwardable) onSelect?.(msg);
       } : undefined}
       data-message-id={msg.id}
-      data-message-timestamp={msg.timestamp == null ? undefined : new Date(msg.timestamp).getTime()}
+      data-message-timestamp={msg.timestamp == null || Number.isNaN(messageMillis) ? undefined : messageMillis}
       data-message-sender-id={msg.senderId}
       onMouseLeave={() => {
         if (showMsgActionsId !== msg.id) {
@@ -678,25 +674,6 @@ export default function MessageBubble({
               document.body
             )}
         </div>, document.body)}
-
-        {retryMenuMsgId === msg.id && (
-          <div className="failed-message-menu">
-            <button className="failed-menu-btn retry" onClick={(e) => {
-              e.stopPropagation();
-              retrySendMessage(msg.id);
-              setRetryMenuMsgId(null);
-            }}>
-              Повторить
-            </button>
-            <button className="failed-menu-btn delete" onClick={(e) => {
-              e.stopPropagation();
-              deleteFailedMessage(msg.id);
-              setRetryMenuMsgId(null);
-            }}>
-              Удалить
-            </button>
-          </div>
-        )}
 
         {/* Mobile Action Sheet (portaled to document.body) */}
         <MobileActionSheet

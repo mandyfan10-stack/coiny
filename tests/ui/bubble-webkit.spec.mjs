@@ -197,3 +197,79 @@ test('updates and reactions preserve the message being read', async ({ page }) =
   await expect(target.locator('.reaction-badge')).toHaveCount(0);
   await expect.poll(async () => Math.abs((await target.boundingBox()).y - before)).toBeLessThanOrEqual(2);
 });
+
+test('failed send keyboard retry and discard retain chat focus', async ({ page }) => {
+  await loadMessages(page, [message('first'), message('second')]);
+  await page.evaluate(() => window.__messengerTest.replaceMessages('a',
+    window.__messengerTest.state.chats[0].messages.map(msg => ({ ...msg, isFailed: true }))));
+  const history = page.locator('.chat-body');
+  const first = row(page, 'first').getByRole('button', { name: /Ошибка отправки/ });
+  const second = row(page, 'second').getByRole('button', { name: /Ошибка отправки/ });
+  const group = page.getByRole('group', { name: 'Ошибка отправки' });
+  await history.focus();
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(first).toHaveAttribute('aria-expanded', 'true');
+  await expect(group.getByRole('button', { name: 'Повторить' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(group).toHaveCount(0);
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(history).toBeFocused();
+  await expect(group).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveCount(0);
+  await expect(history).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(second).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(group.getByRole('button', { name: 'Удалить' })).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(row(page, 'second')).toHaveCount(0);
+  await expect(history).toBeFocused();
+  expect(await page.evaluate(() => window.__messengerTest.failedActions)).toEqual([['retry', 'first'], ['discard', 'second']]);
+});
+
+test('failed send pointer toggle and outside dismissal do not open bubble actions', async ({ page, isMobile }) => {
+  await loadMessages(page, [message('failed')]);
+  await page.evaluate(() => window.__messengerTest.replaceMessages('a',
+    window.__messengerTest.state.chats[0].messages.map(msg => ({ ...msg, isFailed: true }))));
+  const trigger = row(page, 'failed').getByRole('button', { name: /Ошибка отправки/ });
+  const group = page.getByRole('group', { name: 'Ошибка отправки' });
+  const activate = element => isMobile ? element.tap() : element.click();
+  await activate(trigger);
+  await expect(group).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Действия с сообщением' })).toHaveCount(0);
+  await activate(trigger);
+  await expect(group).toHaveCount(0);
+  await activate(trigger);
+  await activate(page.locator('.chat-header'));
+  await expect(group).toHaveCount(0);
+  expect(await page.evaluate(() => window.__messengerTest.failedActions)).toEqual([]);
+  await activate(trigger);
+  await activate(group.getByRole('button', { name: 'Повторить' }));
+  await expect(trigger).toHaveCount(0);
+  expect(await page.evaluate(() => window.__messengerTest.failedActions)).toEqual([['retry', 'failed']]);
+});
+
+test('failed photo can be discarded from its status without opening the image', async ({ page, isMobile }) => {
+  const photo = mixedMessages().find(msg => msg.id === 'photo');
+  await loadMessages(page, [photo]);
+  await page.evaluate(() => window.__messengerTest.replaceMessages('a',
+    window.__messengerTest.state.chats[0].messages.map(msg => ({ ...msg, isFailed: true }))));
+  const activate = element => isMobile ? element.tap() : element.click();
+  const bubble = row(page, 'photo');
+  await activate(bubble.getByRole('button', { name: /Ошибка отправки/ }));
+  const group = bubble.getByRole('group', { name: 'Ошибка отправки' });
+  await activate(group.getByRole('button', { name: 'Удалить' }));
+  await expect(bubble).toHaveCount(0);
+  await expect(page.locator('.chat-body')).toBeFocused();
+  expect(await page.evaluate(() => window.__messengerTest.failedActions)).toEqual([['discard', 'photo']]);
+});

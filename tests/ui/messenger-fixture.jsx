@@ -22,6 +22,7 @@ const requests = [];
 const controller = {
   requests,
   reactionCalls: [],
+  failedActions: [],
   readAnchors: [],
   cache: {
     seed: async (messages, chatId = 'a', userId = self.id) => {
@@ -90,7 +91,17 @@ function Harness() {
     setActiveChatId, getChatStatus: () => 'Тестовая история', renderAvatar: () => '👤', wallpaper: 'classic',
     sendMessage: noop, deleteMessage: noop, toggleReaction, typingStatuses: {}, sendTypingStatus: noop,
     markMessagesAsRead: (chatId, anchor) => controller.readAnchors.push({ chatId, id: anchor.id }),
-    retrySendMessage: noop, deleteFailedMessage: noop, isOnline: true, installedStickers: [], createChat: async () => {}, publishStory: async () => {} };
+    retrySendMessage: id => {
+      controller.failedActions.push(['retry', id]);
+      setChats(previous => previous.map(chat => chat.id !== activeChatId ? chat : { ...chat,
+        messages: chat.messages.map(msg => msg.id === id ? { ...msg, isFailed: false, isPending: true } : msg) }));
+    },
+    deleteFailedMessage: id => {
+      controller.failedActions.push(['discard', id]);
+      setChats(previous => previous.map(chat => chat.id !== activeChatId ? chat : { ...chat,
+        messages: chat.messages.filter(msg => msg.id !== id) }));
+    },
+    isOnline: true, installedStickers: [], createChat: async () => {}, publishStory: async () => {} };
   return <AuthContext.Provider value={{ currentUser }}><E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: null }}><ChatContext.Provider value={value}>
     {dialogs ? <div style={{ width: '100%', height: '100%' }}>
       <button onClick={() => { ui.setNewChatModalTab('personal'); ui.setIsNewChatOpen(true); }}>Личный чат</button>

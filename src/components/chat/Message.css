@@ -98,3 +98,26 @@ mark.search-match-highlight {
   outline: 2px solid var(--accent-color);
   outline-offset: 2px;
 }
+
+.failed-send-trigger {
+  position: relative;
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.failed-send-trigger::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+.failed-send-trigger:focus-visible,
+.failed-menu-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
