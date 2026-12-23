@@ -36,7 +36,7 @@ const self = { id: 'preview-self', name: 'Михаил', username: 'mikhail', av
 const anna = { id: 'preview-anna', name: 'Анна', display_name: 'Анна', avatar: 'Анна', username: 'anna' };
 const oleg = { id: 'preview-oleg', name: 'Олег', display_name: 'Олег', avatar: 'Олег', username: 'oleg' };
 dataService.searchProfiles = async () => [anna, oleg];
-dataService.createChatInvite = async () => ({ token: 'preview-invite' });
+dataService.createChatInvite = async () => 'preview-invite';
 const message = (id, text, sender = anna, minute = 17, extra = {}) => ({
   id, text, senderId: sender.id, senderName: sender.name,
   timestamp: new Date(2026, 9, 8, 10, minute).toISOString(), read: true, ...extra

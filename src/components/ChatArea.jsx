@@ -142,8 +142,11 @@ export default function ChatArea() {
     if (value) setEditingMessage(null);
     writeDraft({ ...draftRef.current.value, replyTo: value });
   };
-  const operationScope = useRef(draftOwner);
-  operationScope.current = draftOwner;
+  // A return to the same conversation is a new composer visit; old completions
+  // may acknowledge their own draft, but must not change this visit's controls.
+  const operationScope = useRef({ owner: draftOwner });
+  if (operationScope.current.owner !== draftOwner) operationScope.current = { owner: draftOwner };
+  const pendingDraftSends = useRef(new Set());
 
   // ---- Menus & overlays
   const [retryMenuMsgId, setRetryMenuMsgId] = useState(null);
@@ -292,7 +295,7 @@ export default function ChatArea() {
   };
   const cancelEdit = () => { setEditingMessage(null); setOperationError(''); };
   const handleDelete = async (chatId, messageId) => {
-    const scope = draftOwner;
+    const scope = operationScope.current;
     setOperationError('');
     try {
       await deleteMessage(chatId, messageId);
@@ -316,9 +319,17 @@ export default function ChatArea() {
 
   const handleSend = async () => {
     if (!inputVal.trim() || sending || !canPost) return;
-    const scope = draftOwner;
+    const scope = operationScope.current;
     const submitted = inputVal;
     const submittedReply = replyingTo;
+    // A pending draft remains visible and editable on revisit. Only block
+    // resubmission of that exact revision; a newer draft may send immediately.
+    const pendingKey = editingMessage ? null : draft.revision == null
+      ? draft : JSON.stringify([currentUser?.id, activeChat.id, draft.revision]);
+    if (pendingKey !== null) {
+      if (pendingDraftSends.current.has(pendingKey)) return;
+      pendingDraftSends.current.add(pendingKey);
+    }
     setSending(true); setOperationError('');
     try {
       if (editingMessage) {
@@ -329,15 +340,15 @@ export default function ChatArea() {
         if (result === false) throw new Error('Не удалось отправить сообщение. Текст сохранён в черновике.');
         if (acknowledgeDraft) {
           await acknowledgeDraft(activeChat.id, draft.revision);
-        } else if (operationScope.current === scope) {
-          // Keep anything typed while the send was in flight.
-          const latest = draftRef.current.value;
-          writeDraft({ text: latest.text === submitted ? '' : latest.text,
-            replyTo: latest.replyTo?.id === submittedReply?.id ? null : latest.replyTo });
+        } else if (draftRef.current.owner === draftOwner && draftRef.current.value === draft) {
+          writeDraft({ text: '', replyTo: null });
         }
       }
     } catch (error) { if (operationScope.current === scope) setOperationError(error.message || 'Не удалось сохранить сообщение.'); }
-    finally { if (operationScope.current === scope) setSending(false); }
+    finally {
+      if (pendingKey !== null) pendingDraftSends.current.delete(pendingKey);
+      if (operationScope.current === scope) setSending(false);
+    }
     if (operationScope.current !== scope) return;
     stopTyping();
   };

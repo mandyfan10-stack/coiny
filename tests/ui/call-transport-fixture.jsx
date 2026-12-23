@@ -6,6 +6,7 @@ import { E2EEContext } from '../../src/context/E2EEContext';
 import { CallProvider, useCalls } from '../../src/context/calls/CallProvider';
 import { supabase } from '../../src/supabaseClient';
 import { dataService } from '../../src/services/dataLayer';
+import CallOverlay from '../../src/components/call/CallOverlay';
 import CallQuality from '../../src/components/call/CallQuality';
 import '../../src/components/call/CallOverlay.css';
 
@@ -253,10 +254,18 @@ supabase.channel = (topic, options = {}) => {
 const group = new URLSearchParams(location.search).has('group');
 const users = [{ id: 'A', name: 'Alice' }, { id: 'B', name: 'Bob' }, ...(group ? [{ id: 'C', name: 'Carol' }] : [])];
 const chats = [{ id: 'fixture-chat', type: group ? 'group' : 'personal', name: 'Test call', cryptoVersion: new URLSearchParams(location.search).has('encrypted') ? 2 : 1, members: users }];
+const overlaySide = new URLSearchParams(location.search).get('overlay');
 function Probe({ id }) {
+  // Like MainLayout, switching away from the signed-in session unmounts the
+  // overlay without navigating away from the document or disposing Web Audio.
+  const [sessionOpen, setSessionOpen] = React.useState(true);
   const api = useCalls();
   control.apis[id] = api;
   return <section>
+    {overlaySide === id && <>
+      <button onClick={() => setSessionOpen(false)}>Leave session {id}</button>
+      {sessionOpen && api.callState.status !== 'idle' && <CallOverlay/>}
+    </>}
     <output data-testid={`status-${id}`}>{api.callState.status}</output>{' '}
     <output data-testid={`transport-${id}`}>{api.callState.webrtcState}</output>
     <button onClick={() => api.startCall('fixture-chat')}>Start {id}</button>
@@ -291,7 +300,7 @@ function Side({ initialUser, instance = initialUser.id }) {
     if (!user.id) throw new Error('No fixture account');
     return envelope.decoded;
   }, [user]);
-  return <AuthContext.Provider value={{ currentUser: user }}><ChatContext.Provider value={{ chats: visibleChats }}>
+  return <AuthContext.Provider value={{ currentUser: user }}><ChatContext.Provider value={{ chats: visibleChats, renderAvatar: () => null }}>
     <E2EEContext.Provider value={{ encryptEvent, decryptEvent }}><CallProvider><Probe id={instance}/></CallProvider></E2EEContext.Provider>
   </ChatContext.Provider></AuthContext.Provider>;
 }

@@ -68,7 +68,6 @@ export default function CallOverlay() {
   const [isCompact, setIsCompact] = useState(getIsCompactViewport);
   const [elapsed, setElapsed] = useState(0);
   const [isVideoContain, setIsVideoContain] = useState(false);
-  const ringRef = useRef(null);
   const connectSoundPlayedRef = useRef(false);
   const acceptBtnRef = useRef(null);
   const rejectBtnRef = useRef(null);
@@ -144,23 +143,19 @@ export default function CallOverlay() {
     return () => window.removeEventListener('keydown', onTab);
   }, [callState.status]);
 
-  // Sounds + local duration tick (C9: no setCallState duration++)
+  // The signed-in layout can disappear while ringing, without an ended state.
+  useEffect(() => {
+    if (callState.status === 'calling') return startCallRingback().stop;
+    if (callState.status === 'incoming') return startIncomingRingtone().stop;
+    return undefined;
+  }, [callState.status]);
+
+  // Connection cues + local duration tick (C9: no setCallState duration++)
   useEffect(() => {
     if (callState.status !== 'connected') {
       connectSoundPlayedRef.current = false;
     }
-    if (callState.status !== 'calling' && callState.status !== 'incoming') {
-      if (ringRef.current) {
-        ringRef.current.stop();
-        ringRef.current = null;
-      }
-    }
-
-    if (callState.status === 'calling') {
-      if (!ringRef.current) ringRef.current = startCallRingback();
-    } else if (callState.status === 'incoming') {
-      if (!ringRef.current) ringRef.current = startIncomingRingtone();
-    } else if (callState.status === 'connected') {
+    if (callState.status === 'connected') {
       if (callState.webrtcState === 'connected') {
         if (!connectSoundPlayedRef.current) {
           playCallConnect();

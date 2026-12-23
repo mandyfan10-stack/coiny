@@ -11,6 +11,12 @@ test('a user URL opens the personal chat, not a group containing that user', asy
   await expect(page.getByTestId('active-chat')).toHaveText('chat-viewer-pasha_gug');
   expect(await page.evaluate(() => window.__invite.pending())).toBeNull();
   expect(new URL(page.url()).searchParams.has('invite')).toBe(false);
+  const state = await page.evaluate(() => ({
+    requests: window.__invite.requests.map(request => request.name),
+    chats: window.__invite.chats.get('viewer').map(chat => chat.id)
+  }));
+  expect(state.requests).toEqual(['join_chat_by_invite']);
+  expect(state.chats).toEqual(['shared-group', 'chat-viewer-pasha_gug']);
 });
 test('a pending user link survives login and resolves after the authenticated profile loads', async ({ page }) => {
   await ready(page, '?signedOut&invite=pasha_gug');

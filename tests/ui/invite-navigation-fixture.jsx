@@ -42,6 +42,14 @@ supabase.auth.onAuthStateChange = callback => {
   return { data: { subscription: { unsubscribe: noop } } };
 };
 supabase.rpc = async (name, args) => {
+  // Loading unread badges and unhiding a DM are not new invite attempts.
+  if (name === 'get_my_unread_chat_counts') {
+    return { data: args.p_chat_ids.map(chat_id => ({ chat_id, unread_count: 0 })), error: null };
+  }
+  if (name === 'set_personal_chat_hidden') return { data: null, error: null };
+  if (name !== 'join_chat_by_invite' && name !== 'ensure_saved_messages_chat') {
+    throw new Error(`Unhandled invite fixture RPC: ${name}`);
+  }
   const owner = control.auth.currentUser?.id;
   const target = name === 'ensure_saved_messages_chat' ? owner : args.p_invite;
   const request = { owner, target, name };

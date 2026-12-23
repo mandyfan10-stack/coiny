@@ -243,3 +243,18 @@ test('add-member form only applies to its current chat and ignores old responses
  await page.evaluate(() => window.__interfaceTest.respondToMemberRequest({ success: true }));
  await expect(username).toHaveCount(0);
 });
+
+test('a group owner can create a shareable invite from chat info', async ({ page }) => {
+ await ready(page);
+ await page.evaluate(() => {
+  window.__interfaceTest.setChats(chats => chats.map(chat => chat.id === 'design'
+   ? { ...chat, createdBy: 'preview-self' } : chat));
+  window.__interfaceTest.openInfo();
+ });
+ const info = page.locator('.chat-info.open');
+ const copy = info.getByRole('button', { name: 'Скопировать ссылку', exact: true });
+ await expect(copy).toBeDisabled();
+ await info.getByRole('button', { name: 'Создать ссылку', exact: true }).click();
+ await expect(info.locator('.info-item-value').filter({ hasText: /[?&]invite=preview-invite$/ })).toBeVisible();
+ await expect(copy).toBeEnabled();
+});

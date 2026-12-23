@@ -60,6 +60,26 @@ async function advancing(page, before) {
   }, { timeout: 8_000 }).toBe(true);
 }
 
+for (const [side, actionTitle] of [['A', 'Завершить звонок'], ['B', 'Ответить на звонок']]) {
+  test(`leaving a ringing session stops the ${side === 'A' ? 'outgoing' : 'incoming'} overlay tone`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const Native = window.AudioContext || window.webkitAudioContext;
+      window.__ringContexts = [];
+      window.AudioContext = class extends Native {
+        constructor(...args) { super(...args); window.__ringContexts.push(this); }
+      };
+    });
+    await open(page, `?overlay=${side}`);
+    await page.getByRole('button', { name: 'Start A', exact: true }).click();
+    await expect(page.getByTitle(actionTitle, { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__ringContexts.length)).toBe(1);
+    // Session replacement is controlled by auth, not an overlay action.
+    await page.getByRole('button', { name: `Leave session ${side}` }).evaluate(button => button.click());
+    await expect(page.getByTitle(actionTitle, { exact: true })).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__ringContexts[0].state)).toBe('closed');
+  });
+}
+
 test('accepting on one device stops ringing on the other and starts media negotiation', async ({ page }) => {
   await open(page, '?second=1');
   await page.getByRole('button', { name: 'Start A', exact: true }).click();

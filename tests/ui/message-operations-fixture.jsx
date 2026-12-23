@@ -26,7 +26,7 @@ const initial = () => JSON.parse(localStorage.getItem('operations-messages') || 
  { id: 'target', name: 'Друзья', type: 'group', createdBy: self.id, members: [self, peer], settings: {}, messages: [] },
  { id: 'saved', name: 'Избранное', type: 'personal', savedMessagesOwnerId: self.id, createdBy: self.id, members: [self], settings: {}, messages: [] }
 ];
-const control = { requests: [], failSend: false, failEdit: false };
+const control = { requests: [], acknowledged: 0, failSend: false, failEdit: false };
 window.__messageOperations = control;
 dataService.isLive = () => Boolean(control.realtimeEnabled);
 const channels = new Set();
@@ -95,6 +95,7 @@ function Harness() {
  control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = queue;
  control.removeSaved = () => setChats(previous => previous.filter(chat => chat.id !== 'saved'));
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
+  acknowledgeDraft: async (...args) => { await drafts.acknowledgeDraft(...args); control.acknowledged++; },
   renderAvatar, getChatStatus: () => 'Группа', onlineUsers: new Set(), stories, activeStoryId, setActiveStoryId, typingStatuses: {},
   installedStickers: [], sendTypingStatus: noop, viewStory: noop, isOnline: true, isChatLoading: {},
   historyLoadStatus: {}, messagePagination: {}, loadOlderMessages: noop, isSyncing: {} };

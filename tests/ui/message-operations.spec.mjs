@@ -492,3 +492,43 @@ test('ID-only realtime deletion removes an unloaded legacy row for this owner on
   return result.map(rows => rows.map(row => row.id));
  })).toEqual([['legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded']]);
 });
+
+async function revisitSource(page) {
+ const choose = async name => {
+  const back = page.getByRole('button', { name: 'Назад', exact: true });
+  if (await back.isVisible()) await back.click();
+  await page.locator('.chat-name-label').filter({ hasText: name }).click();
+ };
+ await choose('Друзья'); await expect(input(page)).toHaveValue('');
+ await choose('Разговор'); await expect(input(page)).toBeEditable();
+}
+
+test('revisiting a chat cannot submit its pending draft revision twice', async ({ page }) => {
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ const text = 'Сообщение без дубля';
+ await input(page).fill(text); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => !!window.__messageOperations.releaseSend)).toBe(true);
+ await revisitSource(page);
+ await input(page).press('Enter');
+ await expect(page.locator('.message-text').filter({ hasText: text })).toHaveCount(1);
+ await page.evaluate(() => window.__messageOperations.releaseSend());
+ await expect(input(page)).toHaveValue('');
+ expect(await page.evaluate(() => window.__messageOperations.requests.filter(row => row.kind === 'send').length)).toBe(1);
+});
+
+test('older send finishing after a revisit cannot unlock a later send', async ({ page }) => {
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await input(page).fill('Первый текст'); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => !!window.__messageOperations.releaseSend)).toBe(true);
+ await page.evaluate(() => { window.__messageOperations.releaseFirst = window.__messageOperations.releaseSend; });
+ await revisitSource(page);
+ await input(page).fill('Второй текст'); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.requests.filter(row => row.kind === 'send').length)).toBe(2);
+ await page.evaluate(() => window.__messageOperations.releaseFirst());
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.acknowledged)).toBe(1);
+ await expect(input(page)).not.toBeEditable();
+ await page.evaluate(() => window.__messageOperations.releaseSend());
+ await expect(input(page)).toHaveValue('');
+});
