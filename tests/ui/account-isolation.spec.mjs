@@ -270,3 +270,96 @@ test('offline attachment storage failure reports an error and never queues a cap
   expect((await state(page)).chats[0].messages).toEqual([]);
   expect(await page.evaluate(async () => (await import('/src/utils/indexedDbHelper.js')).loadEncryptedOfflineQueue('owner'))).toEqual([]);
 });
+
+test('chat list refresh preserves only concurrent reactions in the sidebar and cold cache', async ({ page }) => {
+  const owner = 'preview-owner';
+  const reaction = [{ emoji: '👍', count: 1, users: [owner] }];
+  const item = (id, reactions) => ({ ...message(id), reactions });
+  const rows = (first, second) => [chat('first', [item('a', first)]), chat('second', [item('b', second)])];
+  const reactions = () => state(page).then(s => s.chats.map(c => c.messages[0].reactions));
+  await login(page, owner);
+  await complete(page, 0, rows(reaction, []));
+  await expect.poll(reactions).toEqual([reaction, []]);
+
+  await page.evaluate(() => { void window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+  const refresh = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+  expect(refresh).toBeGreaterThan(0);
+  await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    dataService.toggleReaction = async () => [];
+    await window.__accountIsolation.chat.toggleReaction('first', 'a', '👍');
+  });
+  await expect.poll(reactions).toEqual([[], []]);
+  await complete(page, refresh, rows(reaction, reaction));
+  await expect.poll(reactions).toEqual([[], reaction]);
+  await expect.poll(() => page.evaluate(async owner => {
+    const { getCachedChatList } = await import('/src/utils/indexedDbHelper.js');
+    return (await getCachedChatList(owner))?.map(c => c.messages[0].reactions);
+  }, owner)).toEqual([[], reaction]);
+
+  // A true remount reads IndexedDB before the new network response. The
+  // restored cache isn't itself a live change and must yield to fresh data.
+  await page.reload();
+  await login(page, owner);
+  await expect.poll(reactions).toEqual([[], reaction]);
+  await complete(page, 0, rows(reaction, []));
+  await expect.poll(reactions).toEqual([reaction, []]);
+});
+
+test('overlapping chat list requests publish the latest success, not the last reply', async ({ page }) => {
+  await login(page, 'viewer');
+  await page.evaluate(() => { window.__newerList = window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+  const pending = (await requests(page)).flatMap((r, i) => r.kind === 'chats' && !r.done ? [i] : []);
+  expect(pending).toHaveLength(2);
+  await complete(page, pending[1], [chat('recent')]);
+  await page.evaluate(() => window.__newerList);
+  await expect.poll(() => state(page).then(s => s.chats.map(c => c.id))).toEqual(['recent']);
+  await complete(page, pending[0], [chat('older')]);
+
+  // A new successful request is not required for recovery: if a still newer
+  // request fails, its older in-flight sibling can supply a valid list.
+  await page.evaluate(async () => {
+    const control = window.__accountIsolation;
+    const { dataService } = await import('/src/services/dataLayer.js');
+    window.__earlierList = control.chat.fetchChats({ prewarm: false });
+    const fetch = dataService.fetchChats;
+    dataService.fetchChats = async () => { throw new Error('test network error'); };
+    try { await control.chat.fetchChats({ prewarm: false }); } finally { dataService.fetchChats = fetch; }
+  });
+  expect((await state(page)).chats.map(c => c.id)).toEqual(['recent']);
+  const earlier = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+  await complete(page, earlier, [chat('recovered')]);
+  await page.evaluate(() => window.__earlierList);
+  await expect.poll(() => state(page).then(s => s.chats.map(c => c.id))).toEqual(['recovered']);
+});
+
+for (const source of ['cache', 'network']) {
+  test(`background ${source} history cannot undo the newer preview reaction`, async ({ page }) => {
+    const owner = 'viewer';
+    const old = { ...message('latest'), reactions: [{ emoji: '👍', count: 1, users: [owner] }] };
+    const history = [{ ...message('earlier'), timestamp: '2026-10-17T10:00:00Z' }, old];
+    if (source === 'cache') await page.evaluate(async ({ owner, history }) => {
+      const storage = await import('/src/utils/indexedDbHelper.js');
+      await storage.saveCachedMessages('group', history, owner);
+    }, { owner, history });
+    await login(page, owner);
+    await complete(page, 0, [chat('group', [source === 'cache' ? { ...old, reactions: [] } : old])]);
+    if (source === 'network') {
+      await expect.poll(() => requests(page).then(rs => rs.some(r => r.kind === 'messages' && r.limit === 50))).toBe(true);
+      await page.evaluate(async () => {
+        const { dataService } = await import('/src/services/dataLayer.js');
+        dataService.toggleReaction = async () => [];
+        await window.__accountIsolation.chat.toggleReaction('group', 'latest', '👍');
+      });
+      await expect.poll(() => state(page).then(s => s.chats[0].messages[0].reactions)).toEqual([]);
+      const i = (await requests(page)).findIndex(r => r.kind === 'messages' && r.limit === 50);
+      await complete(page, i, history);
+    }
+    await expect.poll(() => state(page).then(s => s.chats[0]?.messages.map(m => m.id))).toEqual(['earlier', 'latest']);
+    expect((await state(page)).chats[0].messages[1].reactions).toEqual([]);
+    if (source === 'network') await expect.poll(() => page.evaluate(async owner => {
+      const storage = await import('/src/utils/indexedDbHelper.js');
+      return (await storage.getCachedMessages('group', owner))?.find(m => m.id === 'latest')?.reactions;
+    }, owner)).toEqual([]);
+  });
+}

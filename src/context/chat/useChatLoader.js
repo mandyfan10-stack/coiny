@@ -21,6 +21,12 @@ const PAGE_SIZE = 100;
 const MAX_RECONNECT_PAGES = 20;
 const isLocalPending = (message) => message.isPending || message.isOptimistic || message.isFailed;
 
+// Only a local toggle or a realtime event is a concurrent edit. Rows filled
+// in from disk or an earlier list response aren't authoritative over the server.
+function markSnapshot(messages, reactionArrays) {
+  for (const m of messages || []) if (Array.isArray(m.reactions)) reactionArrays.add(m.reactions);
+}
+
 function readStateForViewer(message, viewerId, live) {
   return live ? { ...message, readForViewer: Boolean(message.readForViewer || message.reads?.includes(viewerId)) } : message;
 }
@@ -64,6 +70,10 @@ export function useChatLoader({
   const [historyLoadStatus, setHistoryLoadStatus] = useState({});
   const loadRequestsRef = useRef(new Map());
   const historySnapshotsRef = useRef(new Map());
+  const listSequence = useRef(0);
+  const appliedList = useRef(0);
+  const snapshotReactionArrays = useRef(new WeakSet());
+  const [pendingWrites, setPendingWrites] = useState([]);
   const currentUserId = currentUser?.id;
   const sessionRef = useRef({ userId: currentUserId, active: true });
   if (sessionRef.current.userId !== currentUserId) {
@@ -100,35 +110,70 @@ export function useChatLoader({
     return () => { requests.clear(); };
   }, [session]);
 
+  // Persist the committed preview reactions, not the raw response or the full
+  // decrypted history. Batched toggles must reach disk in the same order as UI.
+  useEffect(() => {
+    if (!pendingWrites.length) return;
+    const visible = new Map(chatsRef.current.map(chat => [chat.id, chat]));
+    for (const write of pendingWrites) {
+      if (write.request !== appliedList.current || write.session !== session || !isCurrentSession()) continue;
+      if (write.previews) {
+        const updatedChats = write.previews.map(chat => {
+          const current = new Map((visible.get(chat.id)?.messages || []).map(m => [m.id, m]));
+          return { ...chat, messages: chat.messages.flatMap(m => current.has(m.id)
+            ? [{ ...m, reactions: current.get(m.id).reactions }] : []) };
+        });
+        void saveCachedChatList(updatedChats, currentUserId);
+      } else {
+        const current = visible.get(write.chatId)?.messages || [];
+        // An open chat may now have a longer history or a different preview.
+        // Never replace that cache with a partial intersection from prewarm.
+        if (current.length === write.ids.size && current.every(m => write.ids.has(m.id) && !isLocalPending(m))) {
+          void saveCachedMessages(write.chatId, current, currentUserId);
+        }
+      }
+    }
+    // Drop processed snapshots (including stale sessions) without discarding
+    // writes queued between this commit and the cleanup state update.
+    setPendingWrites(next => next.filter(write => !pendingWrites.includes(write)));
+  }, [pendingWrites, session, isCurrentSession, currentUserId, chatsRef]);
+
   // Instant 0ms Chat List Hydration from IndexedDB
   useEffect(() => {
     if (!currentUserId) return;
     let active = true;
     getCachedChatList(currentUserId).then((cached) => {
       if (active && isCurrentSession() && Array.isArray(cached) && cached.length > 0) {
+        for (const chat of cached) markSnapshot(chat.messages, snapshotReactionArrays.current);
         setChats((prev) => (active && isCurrentSession() && (!prev || prev.length === 0) ? cached : prev));
       }
     }).catch(() => {});
     return () => { active = false; };
   }, [currentUserId, isCurrentSession, setChats]);
 
-  const prewarmTopChats = useCallback((chatList) => {
-    if (!Array.isArray(chatList) || chatList.length === 0 || !currentUser || !isCurrentSession()) return;
+  const prewarmTopChats = useCallback((chatList, request) => {
+    const current = () => isCurrentSession() && appliedList.current === request;
+    if (!Array.isArray(chatList) || chatList.length === 0 || !currentUser || !current()) return;
     const topChats = chatList.slice(0, 5);
 
     const runPrewarm = async () => {
       for (const chat of topChats) {
-        if (!isCurrentSession()) return;
+        if (!current()) return;
         if (!chat || chat.id === activeChatIdRef.current) continue;
         try {
+          const baseline = new Map((chatsRef.current.find(c => c.id === chat.id)?.messages || [])
+            .map(message => [message.id, message.reactions]));
           const stored = await getCachedMessages(chat.id, currentUserId);
           const cached = stored?.filter((message) => !isLocalPending(message));
-          if (!isCurrentSession()) return;
+          if (!current()) return;
           if (cached && cached.length > 1) {
+            markSnapshot(cached, snapshotReactionArrays.current);
             setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
-              if (isCurrentSession() && c.id === chat.id && (!c.messages?.length
+              if (current() && c.id === chat.id && (!c.messages?.length
                 || (c.messages.length === 1 && cached.some((message) => message.id === c.messages[0].id)))) {
-                return { ...c, messages: cached };
+                const preview = c.messages?.[0];
+                return { ...c, messages: cached.map(message => message.id === preview?.id && preview.reactions != null
+                  ? { ...message, reactions: preview.reactions } : message) };
               }
               return c;
             }));
@@ -136,7 +181,7 @@ export function useChatLoader({
           }
 
           const msgsRaw = await dataService.loadChatMessages(chat.id, 50);
-          if (!isCurrentSession()) return;
+          if (!current()) return;
           const msgs = Array.isArray(msgsRaw) ? msgsRaw : [];
           if (msgs.length === 0) continue;
 
@@ -152,15 +197,21 @@ export function useChatLoader({
           const decrypted = await Promise.all(
             msgs.map((m) => decryptMessageFields(m, sharedKey, chat.type === 'personal'))
           );
-          if (!isCurrentSession()) return;
+          if (!current()) return;
+          markSnapshot(decrypted, snapshotReactionArrays.current);
 
-          saveCachedMessages(chat.id, decrypted, currentUserId);
           setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
-            if (isCurrentSession() && c.id === chat.id && (!c.messages || c.messages.length <= 1)) {
-              return { ...c, messages: decrypted };
+            if (current() && c.id === chat.id && (!c.messages || c.messages.length <= 1)) {
+              const preview = c.messages?.[0];
+              const messages = preview && baseline.get(preview.id) !== preview.reactions
+                ? decrypted.map(m => m.id === preview.id ? { ...m, reactions: preview.reactions } : m)
+                : decrypted;
+              return { ...c, messages };
             }
             return c;
           }));
+          const ids = new Set(decrypted.map(m => m.id));
+          setPendingWrites(next => [...next, { request, session, chatId: chat.id, ids }]);
         } catch {
           // Prewarm runs silently without interrupting UI
         }
@@ -172,13 +223,18 @@ export function useChatLoader({
     } else {
       setTimeout(runPrewarm, 500);
     }
-  }, [currentUser, currentUserId, isCurrentSession, setChats, setSessionSharedKeys, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [currentUser, currentUserId, isCurrentSession, session, chatsRef, setChats, setSessionSharedKeys, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   const fetchChats = useCallback(async ({ prewarm = true } = {}) => {
     if (!currentUserId || !isCurrentSession()) return;
+    const request = ++listSequence.current;
+    // A newer failed request cannot invalidate an older successful one. Only
+    // a fully formatted, accepted response advances the publication watermark.
+    const current = () => isCurrentSession() && request >= appliedList.current;
+    const baseline = new Map(chatsRef.current.map(c => [c.id, c.messages]));
     try {
       const data = await dataService.fetchChats(currentUserId);
-      if (!isCurrentSession()) return;
+      if (!current()) return;
       // Guard non-array payloads (RPC/edge/proxy) so we never throw "X is not iterable".
       const list = Array.isArray(data) ? data : [];
       const live = dataService.isLive();
@@ -187,7 +243,7 @@ export function useChatLoader({
             console.error('Failed to load unread counts:', error);
             return null;
           }) : null;
-      if (!isCurrentSession()) return;
+      if (!current()) return;
 
       const formattedChats = await Promise.all(list.map(async (chat) => {
         const members = Array.isArray(chat?.members) ? chat.members : [];
@@ -218,17 +274,17 @@ export function useChatLoader({
         const count = counts?.get(chat.id);
         return { ...chat, members, messages, ...(Number.isSafeInteger(count) ? { unread_count: count } : {}) };
       }));
-      if (!isCurrentSession()) return;
+      if (!current()) return;
 
       const parsed = await loadOfflineQueue(currentUserId).catch(() => []);
-      if (!isCurrentSession()) return;
+      if (!current()) return;
       const localQueue = Array.isArray(parsed) ? parsed : [];
 
       for (const q of localQueue) {
         if (q?.hasOfflineMedia && q.optimisticId) {
           try {
             const blob = await getOfflineAttachment(q.optimisticId, currentUserId);
-            if (!isCurrentSession()) return;
+            if (!current()) return;
             if (blob) q.media = createManagedObjectUrl(`offline:${q.optimisticId}`, blob);
           } catch (e) {
             console.error(e);
@@ -260,8 +316,11 @@ export function useChatLoader({
           : { ...c, messages: baseMessages };
       });
 
+      if (!current()) return;
+      appliedList.current = request;
+      for (const chat of updatedChats) markSnapshot(chat.messages, snapshotReactionArrays.current);
       setChats((previousChats) => {
-        if (!isCurrentSession()) return previousChats;
+        if (!current()) return previousChats;
         const prev = Array.isArray(previousChats) ? previousChats : [];
         return updatedChats.map((nextChat) => {
           const existingChat = prev.find((chat) => chat.id === nextChat.id);
@@ -270,6 +329,7 @@ export function useChatLoader({
             return { ...nextChat, messages: nextMessages };
           }
 
+          const original = new Map((baseline.get(nextChat.id) || []).map(m => [m.id, m.reactions]));
           const existingList = Array.isArray(existingChat.messages) ? existingChat.messages : [];
           const refreshedById = new Map(nextMessages.map((message) => [message.id, message]));
           const existingMessages = existingList.map((message) => {
@@ -277,7 +337,8 @@ export function useChatLoader({
             if (!refreshed) return message;
 
             // Prefer decrypted local plaintext when already unlocked; always take
-            // server-side delivery/read/reaction state so receipts survive refresh.
+            // server receipts. A live reaction received since this SELECT wins;
+            // a cache hydration is older than the server, not a live change.
             const keepLocalBody = (!message.isLocked || refreshed.isLocked) && !hasNewerMessageRevision(refreshed, message);
             return {
               ...message,
@@ -290,7 +351,8 @@ export function useChatLoader({
               read: Boolean(message.read || refreshed.read),
               readForViewer: message.readForViewer || refreshed.readForViewer,
               reads: [...new Set([...(message.reads || []), ...(refreshed.reads || [])])],
-              reactions: refreshed.reactions ?? message.reactions
+              reactions: original.get(message.id) !== message.reactions && !snapshotReactionArrays.current.has(message.reactions)
+                ? message.reactions : refreshed.reactions ?? message.reactions
             };
           });
 
@@ -310,13 +372,13 @@ export function useChatLoader({
       });
 
       // Smart Pre-warming: quietly cache top chats in idle moments
-      if (prewarm) prewarmTopChats(updatedChats);
-      saveCachedChatList(updatedChats, currentUserId);
+      if (prewarm) prewarmTopChats(updatedChats, request);
+      setPendingWrites(next => [...next, { request, session, previews: updatedChats }]);
       return updatedChats;
     } catch (e) {
-      if (isCurrentSession()) console.error('Failed to load chats', e);
+      if (current()) console.error('Failed to load chats', e);
     }
-  }, [currentUserId, currentUser?.name, isCurrentSession, setSessionSharedKeys, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, prewarmTopChats]);
+  }, [currentUserId, currentUser?.name, isCurrentSession, session, chatsRef, setSessionSharedKeys, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, prewarmTopChats]);
 
   const loadActiveChatMessages = useCallback(async (chatId, { reconcile = false } = {}) => {
     if (!chatId || !currentUser || !isCurrentSession()) return;
@@ -464,6 +526,7 @@ export function useChatLoader({
       const knownIds = new Set(chat.messages.map((message) => message.id));
       const unseenCached = cachedOlder.filter((message) => !knownIds.has(message.id));
       if (unseenCached.length > 0) {
+        markSnapshot(unseenCached, snapshotReactionArrays.current);
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
           if (c.id !== chatId || !isCurrentSession()) return c;
           const currentMessages = Array.isArray(c.messages) ? c.messages : [];
@@ -560,6 +623,7 @@ export function useChatLoader({
           return entry ? [{ ...message, isPending: !entry.isFailed, isFailed: Boolean(entry.isFailed) }] : [];
         });
         const snapshot = historySnapshotsRef.current.get(activeChatId);
+        markSnapshot(durableCache, snapshotReactionArrays.current);
         const eligibleCache = snapshot ? durableCache.filter((message) => retainCachedMessage(message, snapshot)) : durableCache;
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
           if (c.id !== activeChatId || !isMounted || !isCurrentSession()) return c;
