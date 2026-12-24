@@ -7,39 +7,36 @@ Live-набор запускает два изолированных брауз�
 
 Тесты намеренно не регистрируют и не удаляют пользователей. Для них нужны две постоянные QA-учётки с уже настроенным E2EE.
 
-## GitHub Actions Secrets
+## Разделение staging и production
 
-Добавьте в **Settings → Secrets and variables → Actions** (и для CI `live-e2e`, и для локального прогона через env):
+Для доверенного CI и для выпуска нужен **отдельный** размещённый QA-проект Supabase с миграциями кандидата, включёнными Auth/Realtime и двумя синтетическими аккаунтами. Создание/миграция проекта и заполнение секретов не выполняются workflow. Не используйте чужие или боевые аккаунты. На QA заранее проверьте вход, разблокировку E2EE и поиск собеседника.
 
-| Secret | Описание |
-|--------|----------|
-| `E2E_USER_A` | username первого QA-пользователя |
-| `E2E_PASSWORD_A` | пароль входа A |
-| `E2E_ENCRYPTION_PASSWORD_A` | пароль разблокировки E2EE A |
-| `E2E_USER_B` | username второго QA-пользователя (≠ A) |
-| `E2E_PASSWORD_B` | пароль входа B |
-| `E2E_ENCRYPTION_PASSWORD_B` | пароль разблокировки E2EE B |
+| GitHub Actions secret | Значение |
+|---|---|
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Существующий production URL и **публичный** ключ; не заменять настройками QA |
+| `QA_SUPABASE_URL`, `QA_SUPABASE_PUBLISHABLE_KEY` | Канонический HTTPS URL и отдельный публичный ключ QA-проекта |
+| `QA_E2E_USER_A`, `QA_E2E_PASSWORD_A`, `QA_E2E_ENCRYPTION_PASSWORD_A` | Логин, пароль и пароль разблокировки первого синтетического пользователя |
+| `QA_E2E_USER_B`, `QA_E2E_PASSWORD_B`, `QA_E2E_ENCRYPTION_PASSWORD_B` | То же для **другого** синтетического пользователя |
 
-Опционально:
+Формат обоих URL: `https://<20-символьный-project-ref>.supabase.co`. Алиасы, собственные домены и другой URL веб-клиента не принимаются: два разных имени могут вести в одну базу. Подходят `sb_publishable_…` или старые публичные ключи роли `anon`, не `service_role` или `sb_secret_…`. Проверка формата не подтверждает права на проект или готовность схемы.
 
-| Variable / env | Описание |
-|----------------|----------|
-| `E2E_BASE_URL` | Готовый URL вместо `vite preview` (например staging) |
+CI (push в main, PR из того же репозитория) и релиз по тегу обязаны пройти preflight и три live-спецификации: звонок, отметка прочтения и положение панели реакций. При неполных настройках job завершается ошибкой. У fork PR нет секретов: есть обычные проверки и mock UI, но не подтверждение live E2E. В Actions Playwright поднимает локальный preview **QA-сборки**, не открывает Pages. Тестовые пароли доступны только на этапе live-тестов.
 
-Без `E2E_USER_*` live-тесты **пропускаются** (`test.skip`). Unit/contract (`npm test`) не зависят от секретов.
+## Локальный прогон этих же live-спецификаций (PowerShell)
 
-Workflow: `.github/workflows/ci.yml` → job `live-e2e` (запускается только если secrets заданы).
-
-## Локальный запуск
+В новом сеансе задайте переменные окружения из защищённого хранилища: `PROD_SUPABASE_URL` / `PROD_SUPABASE_PUBLISHABLE_KEY` для сравнения, `VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY` **со стенда**, шесть `E2E_*` — только с QA-данными из таблицы (без префикса `QA_`). Очистите `E2E_BASE_URL` и отключите mock-флаги. Не копируйте боевые пароли.
 
 ```powershell
-$env:E2E_USER_A='qa_user_a'
-$env:E2E_PASSWORD_A='...'
-$env:E2E_ENCRYPTION_PASSWORD_A='...'
-$env:E2E_USER_B='qa_user_b'
-$env:E2E_PASSWORD_B='...'
-$env:E2E_ENCRYPTION_PASSWORD_B='...'
-npm run test:e2e
+$env:CI = 'true'   # не переиспользовать ранее открытый preview
+node scripts/check-live-qa.mjs targets
+if ($LASTEXITCODE -ne 0) { throw 'Проверьте QA-проект' }
+node scripts/check-live-qa.mjs accounts
+if ($LASTEXITCODE -ne 0) { throw 'Проверьте QA-аккаунты' }
+npm run build
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать QA-клиент' }
+node scripts/check-live-qa.mjs artifact
+if ($LASTEXITCODE -ne 0) { throw 'Неверная конфигурация QA-сборки' }
+npx playwright test tests/e2e/two-user-call.spec.mjs tests/e2e/two-user-read-receipt.spec.mjs tests/e2e/reaction-drawer-layout.spec.mjs
 ```
 
 Playwright поднимает Chromium с:

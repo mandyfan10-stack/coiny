@@ -17,9 +17,6 @@ concurrency:
 env:
   VITE_TENOR_API_KEY: ${{ secrets.VITE_TENOR_API_KEY }}
   NODE_VERSION: '24'
-  VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-  VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-  VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
 
 jobs:
   validate:
@@ -30,12 +27,12 @@ jobs:
       group: coingram-live-e2e-shared-accounts
       cancel-in-progress: false
     env:
-      E2E_USER_A: ${{ secrets.E2E_USER_A }}
-      E2E_PASSWORD_A: ${{ secrets.E2E_PASSWORD_A }}
-      E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.E2E_ENCRYPTION_PASSWORD_A }}
-      E2E_USER_B: ${{ secrets.E2E_USER_B }}
-      E2E_PASSWORD_B: ${{ secrets.E2E_PASSWORD_B }}
-      E2E_ENCRYPTION_PASSWORD_B: ${{ secrets.E2E_ENCRYPTION_PASSWORD_B }}
+      VITE_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.QA_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_ALLOW_MOCK: 'false'
+      VITE_MOCK: 'false'
+      VITE_FORCE_MOCK: 'false'
+      E2E_BASE_URL: ''
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +43,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
+      - name: Require isolated live QA project
+        env:
+          PROD_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          PROD_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: node scripts/check-live-qa.mjs targets
+
+      - name: Require release GIF key
+        run: test -n "$VITE_TENOR_API_KEY"
+
       - name: Install dependencies
         run: npm ci
 
@@ -53,18 +59,6 @@ jobs:
         run: |
           npm run release:verify -- "$GITHUB_REF_NAME"
           git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}" >/dev/null
-
-      - name: Require live QA secrets
-        run: |
-          test -n "$VITE_TENOR_API_KEY"
-          test -n "$VITE_SUPABASE_URL"
-          test -n "$VITE_SUPABASE_PUBLISHABLE_KEY"
-          test -n "$E2E_USER_A"
-          test -n "$E2E_PASSWORD_A"
-          test -n "$E2E_ENCRYPTION_PASSWORD_A"
-          test -n "$E2E_USER_B"
-          test -n "$E2E_PASSWORD_B"
-          test -n "$E2E_ENCRYPTION_PASSWORD_B"
 
       - name: Dependency audit
         run: |
@@ -80,8 +74,10 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build web client
-        run: npm run build
+      - name: Build isolated QA client
+        run: |
+          npm run build
+          node scripts/check-live-qa.mjs artifact
 
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
@@ -94,7 +90,15 @@ jobs:
         run: npm run test:ui
 
       - name: Run mandatory live E2E
+        env:
+          E2E_USER_A: ${{ secrets.QA_E2E_USER_A }}
+          E2E_PASSWORD_A: ${{ secrets.QA_E2E_PASSWORD_A }}
+          E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_A }}
+          E2E_USER_B: ${{ secrets.QA_E2E_USER_B }}
+          E2E_PASSWORD_B: ${{ secrets.QA_E2E_PASSWORD_B }}
+          E2E_ENCRYPTION_PASSWORD_B: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_B }}
         run: |
+          node scripts/check-live-qa.mjs accounts
           npx playwright test \
             tests/e2e/two-user-call.spec.mjs \
             tests/e2e/two-user-read-receipt.spec.mjs \
@@ -117,10 +121,37 @@ jobs:
           path: test-results/reaction-drawer/*.json
           retention-days: 7
 
-      - name: Upload web build
+  production-web:
+    name: Build production web artifact
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production web client
+        run: |
+          npm run build
+          node scripts/check-live-qa.mjs artifact
+
+      - name: Upload production web build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: web-dist
+          name: production-web-dist
           path: dist
           if-no-files-found: error
           retention-days: 7
@@ -130,6 +161,10 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,6 +188,7 @@ jobs:
       - name: Build and sync Capacitor
         run: |
           npm run build
+          node scripts/check-live-qa.mjs artifact
           npm run cap:sync
 
       - name: Restore Android signing key
@@ -203,6 +239,10 @@ jobs:
     needs: validate
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -254,7 +294,9 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=true"
 
       - name: Build Windows installer
-        run: npm run electron:build
+        run: |
+          npm run electron:build
+          node scripts/check-live-qa.mjs artifact
 
       - name: Verify packaged Electron fuses
         run: npm run electron:verify-fuses
@@ -328,7 +370,7 @@ jobs:
 
   deploy:
     name: Deploy GitHub Pages
-    needs: validate
+    needs: production-web
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -347,7 +389,7 @@ jobs:
       - name: Download web build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: web-dist
+          name: production-web-dist
           path: dist
 
       - name: Configure deployment identity

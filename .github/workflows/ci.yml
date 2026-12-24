@@ -53,71 +53,64 @@ jobs:
 
   live-e2e:
     name: Two-user messenger E2E
+    # Forks never receive QA secrets; their mock suite is not a live attestation.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
       group: coingram-live-e2e-shared-accounts
       cancel-in-progress: false
     env:
-      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-      E2E_USER_A: ${{ secrets.E2E_USER_A }}
-      E2E_PASSWORD_A: ${{ secrets.E2E_PASSWORD_A }}
-      E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.E2E_ENCRYPTION_PASSWORD_A }}
-      E2E_USER_B: ${{ secrets.E2E_USER_B }}
-      E2E_PASSWORD_B: ${{ secrets.E2E_PASSWORD_B }}
-      E2E_ENCRYPTION_PASSWORD_B: ${{ secrets.E2E_ENCRYPTION_PASSWORD_B }}
+      VITE_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.QA_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_ALLOW_MOCK: 'false'
+      VITE_MOCK: 'false'
+      VITE_FORCE_MOCK: 'false'
+      E2E_BASE_URL: ''
     steps:
-      - name: Check complete live E2E configuration
-        run: |
-          missing=()
-          for name in \
-            VITE_SUPABASE_URL VITE_SUPABASE_PUBLISHABLE_KEY \
-            E2E_USER_A E2E_PASSWORD_A E2E_ENCRYPTION_PASSWORD_A \
-            E2E_USER_B E2E_PASSWORD_B E2E_ENCRYPTION_PASSWORD_B; do
-            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
-          done
-
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "LIVE_E2E_READY=true" >> "$GITHUB_ENV"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            echo "Missing required protected-main live E2E secrets: ${missing[*]}" >&2
-            exit 1
-          else
-            echo "LIVE_E2E_READY=false" >> "$GITHUB_ENV"
-            echo "Skipping live two-user E2E; incomplete secret set: ${missing[*]}"
-          fi
-
       - name: Checkout
-        if: ${{ env.LIVE_E2E_READY == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        if: ${{ env.LIVE_E2E_READY == 'true' }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24'
           cache: npm
 
+      - name: Require isolated live QA project
+        env:
+          PROD_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          PROD_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: node scripts/check-live-qa.mjs targets
+
       - name: Install dependencies
-        if: ${{ env.LIVE_E2E_READY == 'true' }}
         run: npm ci
 
       - name: Install Chromium
-        if: ${{ env.LIVE_E2E_READY == 'true' }}
         run: npx playwright install --with-deps chromium
 
-      - name: Run live E2E
-        if: ${{ env.LIVE_E2E_READY == 'true' }}
+      - name: Build isolated QA client
         run: |
           npm run build
+          node scripts/check-live-qa.mjs artifact
+
+      - name: Run live E2E
+        env:
+          E2E_USER_A: ${{ secrets.QA_E2E_USER_A }}
+          E2E_PASSWORD_A: ${{ secrets.QA_E2E_PASSWORD_A }}
+          E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_A }}
+          E2E_USER_B: ${{ secrets.QA_E2E_USER_B }}
+          E2E_PASSWORD_B: ${{ secrets.QA_E2E_PASSWORD_B }}
+          E2E_ENCRYPTION_PASSWORD_B: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_B }}
+        run: |
+          node scripts/check-live-qa.mjs accounts
           npx playwright test \
             tests/e2e/two-user-call.spec.mjs \
             tests/e2e/two-user-read-receipt.spec.mjs \
             tests/e2e/reaction-drawer-layout.spec.mjs
 
       - name: Upload call signaling milestones
-        if: ${{ always() && env.LIVE_E2E_READY == 'true' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: call-signaling-milestones
@@ -126,7 +119,7 @@ jobs:
           retention-days: 7
 
       - name: Upload failure artifacts
-        if: ${{ failure() && env.LIVE_E2E_READY == 'true' }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: playwright-report

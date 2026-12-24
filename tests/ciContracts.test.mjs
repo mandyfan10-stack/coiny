@@ -21,16 +21,14 @@ const e2eeSecuritySql = await readFile(
 );
 
 test('live E2E requires the complete secret set and runs only live specs', () => {
-  for (const name of [
-    'VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY',
-    'E2E_USER_A', 'E2E_PASSWORD_A', 'E2E_ENCRYPTION_PASSWORD_A',
-    'E2E_USER_B', 'E2E_PASSWORD_B', 'E2E_ENCRYPTION_PASSWORD_B'
-  ]) {
-    assert.match(workflow, new RegExp(`for name in[\\s\\S]*${name}`));
+  const liveJob = workflow.slice(workflow.indexOf('  live-e2e:'), workflow.indexOf('  mock-ui-e2e:'));
+  assert.match(liveJob, /github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(liveJob, /node scripts\/check-live-qa\.mjs targets/);
+  assert.match(liveJob, /node scripts\/check-live-qa\.mjs accounts\s+npx playwright test/);
+  assert.doesNotMatch(liveJob, /continue-on-error|LIVE_E2E_READY|--pass-with-no-tests/);
+  for (const name of ['E2E_USER_A','E2E_PASSWORD_A','E2E_ENCRYPTION_PASSWORD_A','E2E_USER_B','E2E_PASSWORD_B','E2E_ENCRYPTION_PASSWORD_B']) {
+    assert.ok(liveJob.includes(name + ': ${{ secrets.QA_' + name + ' }}'));
   }
-  assert.match(workflow, /LIVE_E2E_READY=true/);
-  assert.match(workflow, /github\.ref \}\}" = "refs\/heads\/main"[\s\S]*exit 1/);
-  assert.match(workflow, /if: \$\{\{ env\.LIVE_E2E_READY == 'true' \}\}/);
   assert.match(workflow, /npx playwright test[\s\S]*two-user-call\.spec\.mjs[\s\S]*two-user-read-receipt\.spec\.mjs[\s\S]*reaction-drawer-layout\.spec\.mjs/);
 });
 
