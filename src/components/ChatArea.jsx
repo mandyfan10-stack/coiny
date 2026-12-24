@@ -216,7 +216,6 @@ export default function ChatArea() {
     replyingTo,
     setReplyingTo,
     isBlocked: Boolean(editingMessage || sending || !canPost || !canSendMedia || recipientMissingE2EE),
-    fileInputRef,
   });
 
   const recorder = useMediaRecorder({ uploading, onRecorded: uploadAndSendRecord, scopeKey: draftOwner });

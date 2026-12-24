@@ -189,3 +189,44 @@ test('pasted chat queries trim outer whitespace and preserve an address inside m
   await expect(page.locator('[data-chat-id="design"]')).toBeVisible();
   await expect(page.locator('[data-chat-id]')).toHaveCount(1);
 });
+
+test('a pending attachment belongs to its composer visit, not the next chat', async ({ page }) => {
+  await ready(page, '?mock=1');
+  // Hold real FileReader operations at the mock storage boundary (no account or server).
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    window.__pendingReads = [];
+    FileReader.prototype.readAsDataURL = function(file) {
+      window.__pendingReads.push(() => new Promise(resolve => {
+        this.addEventListener('loadend', () => resolve(), { once: true });
+        read.call(this, file);
+      }));
+    };
+  });
+  const attach = page.getByRole('button', { name: 'Прикрепить фото, видео или аудио' });
+  const mic = page.getByRole('button', { name: 'Голосовое сообщение', exact: true });
+  const file = page.locator('.chat-footer-input input[type=file]');
+  const image = { name: 'sample.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6vgAAAABJRU5ErkJggg==', 'base64') };
+  await file.setInputFiles(image);
+  await expect(attach).toBeDisabled();
+  await page.evaluate(() => window.__interfaceTest.select('team'));
+  await expect(page.locator('.chat-header-title')).toHaveText('Команда Coiny');
+  await expect(attach).toBeEnabled();
+  await expect(mic).toBeEnabled();
+
+  await file.setInputFiles(image);
+  await expect(attach).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => window.__pendingReads.length)).toBe(2);
+  // Let the abandoned file finish while the new conversation is still uploading.
+  await page.evaluate(() => window.__pendingReads.shift()());
+  await expect(attach).toBeDisabled();
+  await expect(mic).toBeDisabled();
+  await expect(page.locator('.message-row')).toHaveCount(1);
+
+  await page.evaluate(() => window.__pendingReads.shift()());
+  await expect(page.locator('.message-row')).toHaveCount(2);
+  await expect(attach).toBeEnabled();
+  await page.evaluate(() => window.__interfaceTest.select('design'));
+  await expect(page.locator('.message-row')).toHaveCount(6);
+});

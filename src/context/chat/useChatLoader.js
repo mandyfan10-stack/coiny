@@ -25,7 +25,7 @@ function readStateForViewer(message, viewerId, live) {
   return live ? { ...message, readForViewer: Boolean(message.readForViewer || message.reads?.includes(viewerId)) } : message;
 }
 
-function reconcileConfirmed(existing, incoming) {
+function reconcileConfirmed(existing, incoming, keepReactions = false) {
   const confirmed = { ...incoming, isPending: false, isOptimistic: false, isFailed: false };
   if (!existing) return confirmed;
   const keepLocalBody = (!existing.isLocked || incoming.isLocked) && !hasNewerMessageRevision(incoming, existing);
@@ -40,7 +40,7 @@ function reconcileConfirmed(existing, incoming) {
     read: Boolean(existing.read || incoming.read),
     readForViewer: existing.readForViewer || incoming.readForViewer,
     reads: [...new Set([...(existing.reads || []), ...(incoming.reads || [])])],
-    reactions: incoming.reactions ?? existing.reactions
+    reactions: keepReactions ? existing.reactions : incoming.reactions ?? existing.reactions
   };
 }
 
@@ -323,7 +323,7 @@ export function useChatLoader({
     const existingChat = chatsRef.current.find((chat) => chat.id === chatId);
     const initialMessages = existingChat?.messages || [];
     const request = {
-      baselineIds: new Set(initialMessages.map((message) => message.id)),
+      baselineReactions: new Map(initialMessages.map((message) => [message.id, message.reactions])),
       pendingIds: new Set(initialMessages.filter((message) => message.isPending || message.isOptimistic || message.isFailed).map((message) => message.id))
     };
     loadRequestsRef.current.set(chatId, request);
@@ -380,11 +380,16 @@ export function useChatLoader({
         // from the unfiltered page so a removal never skips the next page.
         const merged = decryptedMsgs.flatMap(incoming => {
           const existing = existingById.get(incoming.id);
-          if (!existing && request.baselineIds.has(incoming.id) && !request.pendingIds.has(incoming.id)) {
+          if (!existing && request.baselineReactions.has(incoming.id) && !request.pendingIds.has(incoming.id)) {
             snapshot.ids.delete(incoming.id);
             return [];
           }
-          return [reconcileConfirmed(existing, incoming)];
+          // A local toggle or realtime update replaces the reactions array. A
+          // slower history snapshot must not undo that change in UI or cache.
+          // A row that first arrived live during the request has no baseline;
+          // prefer its explicit live reaction state, including an empty array.
+          const keepReactions = existing && request.baselineReactions.get(incoming.id) !== existing.reactions;
+          return [reconcileConfirmed(existing, incoming, keepReactions)];
         });
         const incomingIds = new Set(merged.map((m) => m.id));
 
@@ -404,7 +409,7 @@ export function useChatLoader({
         const retainedIds = new Set([...olderHistory, ...pending].map((message) => message.id));
         const concurrent = existingMessages.filter((message) => !incomingIds.has(message.id)
           && !retainedIds.has(message.id)
-          && (!request.baselineIds.has(message.id) || request.pendingIds.has(message.id)));
+          && (!request.baselineReactions.has(message.id) || request.pendingIds.has(message.id)));
         for (const message of [...concurrent, ...pending]) snapshot.ids.add(message.id);
         const candidates = [...olderHistory, ...merged, ...pending, ...concurrent].sort(
           compareMessages
@@ -507,8 +512,7 @@ export function useChatLoader({
           const existing = byId.get(incoming.id);
           // Don't resurrect a row removed, or roll back reactions received, while the page was in flight.
           if (!existing && baseline.has(incoming.id)) continue;
-          const confirmed = reconcileConfirmed(existing, incoming);
-          if (existing && baseline.get(incoming.id)?.reactions !== existing.reactions) confirmed.reactions = existing.reactions;
+          const confirmed = reconcileConfirmed(existing, incoming, existing && baseline.get(incoming.id)?.reactions !== existing.reactions);
           byId.set(incoming.id, confirmed);
         }
         const finalMessages = preserveMessageRevisions(currentMessages, [...byId.values()].sort(compareMessages));
@@ -568,7 +572,9 @@ export function useChatLoader({
           // classify messages already added in memory during the request as old.
           if (request) for (const message of eligibleCache) {
             if (message.isPending || message.isOptimistic || message.isFailed) request.pendingIds.add(message.id);
-            else if (!currentById.has(message.id)) request.baselineIds.add(message.id);
+            else if (!currentById.has(message.id) && !request.baselineReactions.has(message.id)) {
+              request.baselineReactions.set(message.id, message.reactions);
+            }
           }
           const cachedIds = new Set(eligibleCache.map((m) => m.id));
           const merged = eligibleCache.map((message) => {

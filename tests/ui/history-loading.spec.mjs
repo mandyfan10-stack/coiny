@@ -385,3 +385,40 @@ test('an active history reply cannot restore a known message removed while it wa
     return Promise.all([cache.read(), cache.legacy()]).then(groups => groups.map(rows => rows.map(row => row.id)));
   })).toEqual([['kept', 'unseen'], ['kept', 'unseen']]);
 });
+
+for (const from of ['memory', 'cache', 'a live arrival']) {
+  test(`late history does not restore a reaction removed from ${from} during the request`, async ({ page }) => {
+    await openChat(page);
+    const reaction = [{ emoji: '👍', count: 1, users: ['messenger-self'] }];
+    const changed = { ...message('changed', 'Снимаем реакцию'), reactions: reaction };
+    const unchanged = message('unchanged', 'Обновление с сервера', 1);
+    if (from === 'memory') {
+      await complete(page, 'cache', 'a', []);
+      await complete(page, 'network', 'a', [changed, unchanged]);
+      await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+      await page.evaluate(() => { void window.__messengerTest.load('a', { reconcile: true }); });
+      await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
+    } else if (from === 'cache') {
+      await complete(page, 'cache', 'a', [changed, unchanged]);
+    } else {
+      await complete(page, 'cache', 'a', [unchanged]);
+      await expect(page.getByText(unchanged.text, { exact: true })).toBeVisible();
+      await page.evaluate(row => window.__messengerTest.replaceMessages('a',
+        [...window.__messengerTest.state.chats[0].messages, row]), changed);
+    }
+    const badge = page.locator('[data-message-id="changed"] .reaction-badge');
+    await badge.click();
+    await expect(badge).toHaveCount(0);
+    // The reply was selected before the click. Another, untouched row picked up
+    // a server reaction and must still update.
+    await complete(page, 'network', 'a', [changed, { ...unchanged, reactions: reaction }]);
+    await expect(page.locator('[data-message-id="unchanged"] .reaction-badge')).toHaveText(/👍/);
+    await expect(badge).toHaveCount(0);
+    await expect.poll(() => page.evaluate(async () =>
+      (await window.__messengerTest.cache.read()).find(row => row.id === 'changed')?.reactions)).toEqual([]);
+    // A genuinely newer history response remains authoritative.
+    await page.evaluate(() => { void window.__messengerTest.load('a'); });
+    await complete(page, 'network', 'a', [changed, unchanged]);
+    await expect(badge).toHaveText(/👍/);
+  });
+}

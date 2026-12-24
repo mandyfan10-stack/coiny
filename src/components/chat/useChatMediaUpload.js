@@ -46,13 +46,24 @@ export default function useChatMediaUpload({
   replyingTo,
   setReplyingTo,
   isBlocked,
-  fileInputRef,
 }) {
-  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(null);
   const scopeRef = useRef({ chatId: activeChat?.id, userId: currentUser?.id });
   if (scopeRef.current.chatId !== activeChat?.id || scopeRef.current.userId !== currentUser?.id) {
     scopeRef.current = { chatId: activeChat?.id, userId: currentUser?.id };
   }
+
+  // An old read/upload can finish after a conversation (or account) change.
+  // Busy state follows a visit, not the component, and parallel pastes each own a slot.
+  const uploading = progress?.scope === scopeRef.current && progress.count > 0;
+  const beginUpload = () => {
+    const scope = scopeRef.current;
+    setProgress(previous => ({ scope, count: previous?.scope === scope ? previous.count + 1 : 1 }));
+    return () => setProgress(previous => {
+      if (previous?.scope !== scope) return previous;
+      return previous.count > 1 ? { scope, count: previous.count - 1 } : null;
+    });
+  };
 
   const resolveSharedKeyForUpload = async () => {
     if (!requiresE2EE) return null;
@@ -87,7 +98,7 @@ export default function useChatMediaUpload({
   const uploadFileDirectly = async (file, mediaInfo = validateChatMedia(file)) => {
     const scope = scopeRef.current;
     const isCurrent = () => scopeRef.current === scope;
-    setUploading(true);
+    const finishUpload = beginUpload();
     const messageId = crypto.randomUUID();
     const mediaType = mediaInfo.kind;
     const caption = getAttachmentCaption(mediaType);
@@ -131,13 +142,13 @@ export default function useChatMediaUpload({
       }
       alert('Ошибка при загрузке: ' + err.message);
     } finally {
-      setUploading(false);
+      finishUpload();
     }
   };
 
   const uploadAndSendRecord = async (blob, mode, isCurrent = () => true) => {
     if (!isCurrent()) return;
-    setUploading(true);
+    const finishUpload = beginUpload();
     const mediaType = getRecordingMediaType(mode);
     const caption = getRecordingCaption(mode);
     // This handler is captured when the gesture starts, including original reply.
@@ -187,21 +198,23 @@ export default function useChatMediaUpload({
       }
       alert('Ошибка при сохранении сообщения: ' + err.message);
     } finally {
-      setUploading(false);
+      finishUpload();
     }
   };
 
   const handleFileChange = async (event) => {
     if (isBlocked) return;
-    const file = event.target.files[0];
+    const input = event.target;
+    const file = input.files[0];
     if (!file) return;
+    // Keep the File, not the selected path. Re-selecting it in a different chat
+    // must work even before the original asynchronous read finishes.
+    input.value = '';
 
     try {
       await uploadFileDirectly(file, validateChatMedia(file));
     } catch (error) {
       alert(error.message);
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
