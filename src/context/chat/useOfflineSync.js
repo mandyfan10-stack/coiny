@@ -298,18 +298,24 @@ export function useOfflineSync({
     } catch (error) { console.error('Failed to remove the queued message:', error); }
   }, [userId, isCurrentSession, setChats, updateQueue]);
 
-  // A missed network event is not permanent: browser online can remain true
-  // after a transient request failure.
+  const hasPending = Boolean(userId) && queueOwnerId === userId && offlineQueue.some(item => !item.isFailed);
+
+  // Revisit deferred entries when their chat metadata becomes available.
   useEffect(() => {
-    if (queueOwnerId !== userId || !offlineQueue.some((item) => !item.isFailed)) return;
-    if (isOnline) {
-      void syncOfflineMessages();
-      return;
-    }
-    if (!navigator.onLine) return;
-    const timer = setTimeout(() => { if (navigator.onLine) setIsOnline(true); }, 5000);
+    if (hasPending && isOnline) void syncOfflineMessages();
+  }, [chats, offlineQueue, hasPending, isOnline, syncOfflineMessages]);
+
+  // Renders also observe a missed browser event (for example on tab resume).
+  const browserOnline = navigator.onLine;
+  // A transport failure can leave the browser online without another event.
+  // Keep the five-second deadline stable while chats and queue contents update.
+  useEffect(() => {
+    if (!hasPending || isOnline || !browserOnline) return;
+    const timer = setTimeout(() => {
+      if (isCurrentSession() && navigator.onLine) setIsOnline(true);
+    }, 5000);
     return () => clearTimeout(timer);
-  }, [chats, userId, queueOwnerId, offlineQueue, isOnline, syncOfflineMessages, setIsOnline]);
+  }, [hasPending, isOnline, browserOnline, isCurrentSession, setIsOnline]);
 
   return {
     isOnline, setIsOnline, offlineQueue, enqueueOfflineMessage,

@@ -65,3 +65,44 @@ test('rechecks connectivity after waiting for another tab to release the outbox 
   await expect.poll(() => page.evaluate(() => window.__deliveryTest.state.queue.length)).toBe(0);
   expect(await page.evaluate(() => window.__deliveryTest.sent.map(args => args[5]))).toEqual([id]);
 });
+
+for (const reason of ['transport recovery', 'a missed online event']) {
+  test(`busy chats do not postpone a pending send after ${reason}`, async ({ page }) => {
+    await page.goto(fixture);
+    await expect.poll(() => page.evaluate(() => typeof window.__deliveryTest?.send)).toBe('function');
+    await page.evaluate(() => {
+      window.__deliveryTest.online(false);
+    });
+    const id = await page.evaluate(() => window.__deliveryTest.send('outbox recovery'));
+    expect(typeof id).toBe('string');
+    if (reason === 'transport recovery') {
+      await page.evaluate(() => {
+        window.__deliveryTest.modes.group = 'network';
+        window.__deliveryTest.online(true);
+      });
+      await expect.poll(() => page.evaluate(() => window.__deliveryTest.attempts.length)).toBe(1);
+    }
+    await expect.poll(() => page.evaluate(() => window.__deliveryTest.state.online)).toBe(false);
+
+    // No connectivity event: the transport silently recovered, or the browser
+    // missed its online event. Other conversations update during backoff.
+    const interval = await page.evaluate(() => {
+      const app = window.__deliveryTest;
+      delete app.modes.group;
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
+      let revision = 0;
+      return window.setInterval(() => app.addChat({
+        id: 'busy-chat', type: 'group', members: [],
+        messages: [{ id: 'latest', text: String(++revision), timestamp: new Date() }]
+      }), 200);
+    });
+    try {
+      await expect.poll(() => page.evaluate(() => window.__deliveryTest.sent.map(args => args[5])), { timeout: 8500 }).toEqual([id]);
+      await expect.poll(() => page.evaluate(() => window.__deliveryTest.state.queue.length)).toBe(0);
+      expect(await page.evaluate(async () => (await window.__deliveryTest.readCache()).map(m => [m.id, m.isPending]))).toEqual([[id, false]]);
+      expect(await page.evaluate(() => window.__deliveryTest.attempts.length)).toBe(reason === 'transport recovery' ? 2 : 1);
+    } finally {
+      await page.evaluate(timer => clearInterval(timer), interval);
+    }
+  });
+}

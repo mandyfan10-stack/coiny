@@ -151,36 +151,28 @@ export default function Sidebar() {
 
   // Filter chats by folder and query
   const localQuery = searchQuery.trim().replace(/^@+/, '').toLowerCase();
-  const filteredChats = chats.filter(chat => {
-    // 1. Filter by Folder
-    if (activeFolder === 'personal' && chat.type !== 'personal') return false;
-    if (activeFolder === 'groups' && chat.type !== 'group') return false;
-    if (activeFolder === 'channels' && chat.type !== 'channel') return false;
+  const sortedChats = React.useMemo(() => {
+    const filtered = chats.filter(chat => {
+      if (activeFolder === 'personal' && chat.type !== 'personal') return false;
+      if (activeFolder === 'groups' && chat.type !== 'group') return false;
+      if (activeFolder === 'channels' && chat.type !== 'channel') return false;
+      return !localQuery || chat.name.toLowerCase().includes(localQuery)
+        || chat.username?.toLowerCase().includes(localQuery)
+        || chat.messages.some(m => typeof m.text === 'string' && m.text.toLowerCase().includes(localQuery));
+    });
+    return filtered.sort((a, b) => {
+      if (a.pinned && !b.pinned) return -1;
+      if (!a.pinned && b.pinned) return 1;
+      const left = a.messages[a.messages.length - 1];
+      const right = b.messages[b.messages.length - 1];
+      if (!left || !right) return Number(Boolean(right)) - Number(Boolean(left));
+      return new Date(right.timestamp) - new Date(left.timestamp);
+    });
+  }, [chats, activeFolder, localQuery]);
 
-    // 2. Filter by Search Query
-    if (!localQuery) return true;
-    const nameMatch = chat.name.toLowerCase().includes(localQuery);
-    const usernameMatch = chat.username && chat.username.toLowerCase().includes(localQuery);
-    const msgMatch = chat.messages.some(m => typeof m.text === 'string' && m.text.toLowerCase().includes(localQuery));
-    return nameMatch || usernameMatch || msgMatch;
-  });
-
-  // Sort chats: pinned first, then by last message timestamp
-  const sortedChats = [...filteredChats].sort((a, b) => {
-    if (a.pinned && !b.pinned) return -1;
-    if (!a.pinned && b.pinned) return 1;
-
-    const aLastMsg = a.messages[a.messages.length - 1];
-    const bLastMsg = b.messages[b.messages.length - 1];
-    if (!aLastMsg) return 1;
-    if (!bLastMsg) return -1;
-    return new Date(bLastMsg.timestamp) - new Date(aLastMsg.timestamp);
-  });
-
-  const getFormatTime = (dateObj) => {
-    const d = new Date(dateObj);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
+  // One formatter per render still follows the browser's current language and zone.
+  const timeFormatter = sortedChats.length
+    ? new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }) : null;
 
   return (
     <aside className="sidebar" aria-label="Чаты">
@@ -328,86 +320,14 @@ export default function Sidebar() {
           <div className="no-chats" style={{ padding: '20px 16px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '13px' }}>Ничего не найдено</div>
         ) : (
           sortedChats.map(chat => {
-            const lastMsg = chat.messages[chat.messages.length - 1];
-            const isActive = chat.id === activeChatId;
-            const unreadCount = typeof chat.unread_count === 'number'
-              ? chat.unread_count
-              : (Array.isArray(chat.messages) ? chat.messages : []).filter(
-                  m => isUnreadIncoming(m, currentUser?.id)
-                ).length;
-
-            const otherMember = chat.type === 'personal'
-              ? chat.members?.find(m => m.id !== currentUser?.id)
-              : null;
-            const isOnline = otherMember && onlineUsers.has(otherMember.id);
-
-            const typingUsers = typingStatuses[chat.id] ? Object.values(typingStatuses[chat.id]) : [];
-            const isTypingText = typingUsers.length > 0
-              ? `${typingUsers.join(', ')} ${typingUsers.length > 1 ? 'печатают' : 'печатает'}...`
-              : null;
-
-            return (
-              <button
-                type="button"
-                key={chat.id}
-                className={`chat-item ${isActive ? 'active' : ''}`}
-                aria-current={isActive ? 'page' : undefined}
-                data-chat-id={chat.id}
-                data-chat-username={chat.username || undefined}
-                onClick={() => {
-                  triggerHaptic(8);
-                  setActiveChatId(chat.id);
-                }}
-              >
-                {/* Avatar */}
-                <Avatar className="chat-avatar">
-                  {renderAvatar(chat.avatar, chatAvatarFallback(chat))}
-                  {isOnline && <span className="online-badge" />}
-                </Avatar>
-
-                {/* Info info */}
-                <div className="chat-info-block">
-                  <div className="chat-info-header">
-                    <span className="chat-name">
-                      <span className="chat-name-label">{chat.name}</span>
-                      {chat.type === 'personal' && !isSavedMessagesChat(chat, currentUser?.id) && (
-                        <Lock size={12} className="e2ee-sidebar-lock-icon" aria-label="Сквозное шифрование" />
-                      )}
-                    </span>
-                    <span className="chat-time">
-                      {lastMsg ? getFormatTime(lastMsg.timestamp) : ''}
-                    </span>
-                  </div>
-
-                  <div className="chat-info-body">
-                    <p className="chat-last-message">
-                      {drafts[chat.id]?.text ? <span><span className="draft-label">Черновик: </span>{drafts[chat.id].text}</span> : isTypingText ? (
-                        <span className="typing-indicator-sidebar">{isTypingText}</span>
-                      ) : lastMsg ? (
-                        <>
-                          {(lastMsg.senderId === currentUser?.id || lastMsg.senderId === 'current') && <span className="you-prefix">Вы: </span>}
-                          {lastMsg.text}
-                        </>
-                      ) : (
-                        <span className="empty-chat-msg">Нет сообщений</span>
-                      )}
-                    </p>
-
-                    <div className="chat-badges">
-                      {!(isSavedMessagesChat(chat, currentUser?.id) && !lastMsg) && !chat.notifications && (
-                        <VolumeX size={14} className="mute-icon" />
-                      )}
-                      {!(isSavedMessagesChat(chat, currentUser?.id) && !lastMsg) && chat.pinned && (
-                        <Pin size={14} className="pinned-icon" />
-                      )}
-                      {unreadCount > 0 && (
-                        <span className="unread-badge">{unreadCount}</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            );
+            const last = chat.messages[chat.messages.length - 1];
+            const clock = last && new Date(last.timestamp);
+            const timeLabel = !clock ? '' : Number.isNaN(clock.getTime()) ? clock.toString() : timeFormatter.format(clock);
+            const peer = chat.type === 'personal' ? chat.members?.find(m => m.id !== currentUser?.id) : null;
+            return <ChatListRow key={chat.id} chat={chat} viewerId={currentUser?.id}
+              isActive={activeChatId === chat.id} isOnline={Boolean(peer && onlineUsers.has(peer.id))}
+              draftText={drafts[chat.id]?.text} typingStatus={typingStatuses[chat.id]} timeLabel={timeLabel}
+              renderAvatar={renderAvatar} setActiveChatId={setActiveChatId} />;
           })
         )}
 
@@ -486,3 +406,80 @@ export default function Sidebar() {
     </aside>
   );
 }
+
+// Keep unaffected rows mounted and skip their avatar, badges and message preview
+// work on single-chat updates. Pass row-specific state, not the entire drafts or presence collection.
+const ChatListRow = React.memo(function ChatListRow({
+  chat, viewerId, isActive, isOnline, draftText, typingStatus, timeLabel, renderAvatar, setActiveChatId
+}) {
+  const lastMsg = chat.messages[chat.messages.length - 1];
+  const unreadCount = typeof chat.unread_count === 'number'
+    ? chat.unread_count
+    : (Array.isArray(chat.messages) ? chat.messages : []).filter(
+        m => isUnreadIncoming(m, viewerId)
+      ).length;
+  const typingUsers = typingStatus ? Object.values(typingStatus) : [];
+  const isTypingText = typingUsers.length > 0
+    ? `${typingUsers.join(', ')} ${typingUsers.length > 1 ? 'печатают' : 'печатает'}...`
+    : null;
+  return (
+    <button
+      type="button"
+      className={`chat-item ${isActive ? 'active' : ''}`}
+      aria-current={isActive ? 'page' : undefined}
+      data-chat-id={chat.id}
+      data-chat-username={chat.username || undefined}
+      onClick={() => {
+        triggerHaptic(8);
+        setActiveChatId(chat.id);
+      }}
+    >
+      {/* Avatar */}
+      <Avatar className="chat-avatar">
+        {renderAvatar(chat.avatar, chatAvatarFallback(chat))}
+        {isOnline && <span className="online-badge" />}
+      </Avatar>
+
+      <div className="chat-info-block">
+        <div className="chat-info-header">
+          <span className="chat-name">
+            <span className="chat-name-label">{chat.name}</span>
+            {chat.type === 'personal' && !isSavedMessagesChat(chat, viewerId) && (
+              <Lock size={12} className="e2ee-sidebar-lock-icon" aria-label="Сквозное шифрование" />
+            )}
+          </span>
+          <span className="chat-time">
+            {timeLabel}
+          </span>
+        </div>
+
+        <div className="chat-info-body">
+          <p className="chat-last-message">
+            {draftText ? <span><span className="draft-label">Черновик: </span>{draftText}</span> : isTypingText ? (
+              <span className="typing-indicator-sidebar">{isTypingText}</span>
+            ) : lastMsg ? (
+              <>
+                {(lastMsg.senderId === viewerId || lastMsg.senderId === 'current') && <span className="you-prefix">Вы: </span>}
+                {lastMsg.text}
+              </>
+            ) : (
+              <span className="empty-chat-msg">Нет сообщений</span>
+            )}
+          </p>
+
+          <div className="chat-badges">
+            {!(isSavedMessagesChat(chat, viewerId) && !lastMsg) && !chat.notifications && (
+              <VolumeX size={14} className="mute-icon" />
+            )}
+            {!(isSavedMessagesChat(chat, viewerId) && !lastMsg) && chat.pinned && (
+              <Pin size={14} className="pinned-icon" />
+            )}
+            {unreadCount > 0 && (
+              <span className="unread-badge">{unreadCount}</span>
+            )}
+          </div>
+        </div>
+      </div>
+    </button>
+  );
+});

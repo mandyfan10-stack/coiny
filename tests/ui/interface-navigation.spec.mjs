@@ -230,3 +230,63 @@ test('a pending attachment belongs to its composer visit, not the next chat', as
   await page.evaluate(() => window.__interfaceTest.select('design'));
   await expect(page.locator('.message-row')).toHaveCount(6);
 });
+
+test('composer grows for multiline input, stays bounded and shrinks after sending', async ({ page }) => {
+  await ready(page);
+  const box = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+  const height = () => box.evaluate(el => el.clientHeight);
+  const initial = await height();
+  await box.fill('первая строка');
+  await box.press('Shift+Enter');
+  await box.pressSequentially('2');
+  await expect(box).toHaveValue('первая строка\n2');
+  await expect.poll(height).toBeGreaterThan(initial + 10);
+  const long = Array.from({ length: 16 }, (_, i) => `строка ${i + 1}`).join('\n');
+  await box.fill(long);
+  await expect.poll(height).toBeLessThanOrEqual(132);
+  expect(await box.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const send = page.getByRole('button', { name: 'Отправить', exact: true });
+  await expect(send).toBeInViewport();
+  await send.click();
+  await expect(box).toHaveValue('');
+  await expect.poll(height).toBe(initial);
+  await expect(page.locator('.message-row').filter({ hasText: 'строка 16' })).toHaveCount(1);
+});
+
+test('composer wraps long drafts without horizontal overflow and restores their height per chat', async ({ page }) => {
+  await ready(page);
+  const box = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+  const height = () => box.evaluate(el => el.clientHeight);
+  const empty = await height();
+  const text = 'длинноеслово'.repeat(70);
+  await box.fill(text);
+  await expect.poll(height).toBeGreaterThan(empty + 20);
+  const grown = await height();
+  expect(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.evaluate(() => window.__interfaceTest.select('saved'));
+  await expect(box).toHaveValue('');
+  await expect.poll(height).toBe(empty);
+  await page.evaluate(() => window.__interfaceTest.select('design'));
+  await expect(box).toHaveValue(text);
+  await expect.poll(height).toBe(grown);
+  await box.fill('коротко');
+  await expect.poll(height).toBe(empty);
+});
+
+for (const activation of ['keyboard', 'pointer']) {
+  test(`composer accepts the next line of typing after ${activation} send`, async ({ page }) => {
+    await ready(page);
+    const box = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+    const send = page.getByRole('button', { name: 'Отправить', exact: true });
+    await box.fill('первое сообщение');
+    if (activation === 'keyboard') {
+      await send.focus();
+      await page.keyboard.press('Enter');
+    } else await send.click();
+    await expect(box).toHaveValue('');
+    await expect(box).toBeFocused();
+    await page.keyboard.type('next');
+    await expect(box).toHaveValue('next');
+    await expect(page.locator('.message-row').filter({ hasText: 'первое сообщение' })).toHaveCount(1);
+  });
+}

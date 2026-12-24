@@ -242,7 +242,19 @@ export default function ChatComposer({
           {inputVal.trim() && !recipientMissingE2EE ? (
             <IconButton
               className="send-message-btn"
-              onClick={(event) => { triggerHaptic(15); handleSend(event); }}
+              onMouseDown={event => {
+                // The send control disappears on success; don't move focus off the draft.
+                if (event.button === 0 && document.activeElement === textareaRef.current) event.preventDefault();
+              }}
+              onClick={event => {
+                // Keyboard and assistive activation can start with the button focused.
+                // Transfer now, not after an async acknowledgement in a different chat.
+                if (event.detail === 0 && document.activeElement === event.currentTarget) {
+                  textareaRef.current?.focus({ preventScroll: true });
+                }
+                triggerHaptic(15);
+                handleSend(event);
+              }}
               label={editingMessage ? 'Сохранить изменения' : 'Отправить'}
               disabled={sending}
             >

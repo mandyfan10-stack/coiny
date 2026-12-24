@@ -186,7 +186,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p release
           cp android/app/build/outputs/apk/release/app-release.apk "release/CoinGram-${VERSION}-android.apk"
-          sha256sum "release/CoinGram-${VERSION}-android.apk" > "release/CoinGram-${VERSION}-android.apk.sha256"
+          (cd release && sha256sum "CoinGram-${VERSION}-android.apk" > "CoinGram-${VERSION}-android.apk.sha256")
 
       - name: Upload APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -381,21 +381,40 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls -lh release-assets
-          APK="$(find release-assets -maxdepth 1 -type f -name '*-android.apk' -print -quit)"
-          EXE="$(find release-assets -maxdepth 1 -type f -name '*Setup*.exe' -print -quit)"
-          if [ -z "$APK" ] || [ ! -s "$APK" ]; then
-            echo "::error::Required Android APK is missing or empty"
+          cd release-assets
+          VERSION="${GITHUB_REF_NAME#v}"
+          APK="CoinGram-${VERSION}-android.apk"
+          EXE="CoinGram-Setup-${VERSION}.exe"
+          if [[ ! -s "$APK" ]]; then
+            echo "::error::Required Android APK is missing or empty" >&2
             exit 1
           fi
-          if [ -z "$EXE" ] || [ ! -s "$EXE" ]; then
-            echo "::error::Required Electron EXE is missing or empty"
+          if [[ ! -s "$EXE" ]]; then
+            echo "::error::Required Electron EXE is missing or empty" >&2
             exit 1
           fi
+
+          # Check the final bytes after both artifacts have been downloaded and merged.
+          # Compare the complete canonical line: it must refer to this tagged filename.
+          files=()
+          for file in "$APK" "$EXE"; do
+            sidecar="${file}.sha256"
+            test -s "$sidecar"
+            expected="$(sha256sum -- "$file")"
+            actual="$(<"$sidecar")"
+            if [[ "${actual%$'\r'}" != "$expected" ]]; then
+              echo "::error::Checksum does not match $file" >&2
+              exit 1
+            fi
+            files+=("$file" "$sidecar")
+          done
+          warning="UNSIGNED-SMARTSCREEN-WARNING.txt"
+          if [[ -s "$warning" ]]; then files+=("$warning"); fi
+
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$GITHUB_REF_NAME" release-assets/* \
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
               --verify-tag \
               --generate-notes \
               --title "CoinGram $GITHUB_REF_NAME" \
