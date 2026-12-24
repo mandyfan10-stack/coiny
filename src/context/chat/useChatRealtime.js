@@ -28,6 +28,7 @@ export function useChatRealtime({
   realtimeChatIds,
   setChats,
   fetchChats,
+  noteConfirmedDelete,
   fetchStories,
   loadActiveChatMessages,
   setSharedKeysCache,
@@ -274,6 +275,7 @@ export function useChatRealtime({
             const deletedMsgId = payload.old.id;
             const chatId = payload.old.chat_id || chatsRef.current.find(chat =>
               chat.messages.some(message => message.id === deletedMsgId))?.id;
+            noteConfirmedDelete?.(chatId, deletedMsgId);
             void deleteCachedMessage(deletedMsgId, chatId, currentUser.id);
             setChats((prevChats) => prevChats.map((chat) => {
               const removed = chat.messages.find((message) => message.id === deletedMsgId);
@@ -480,6 +482,7 @@ export function useChatRealtime({
     realtimeChatIds,
     fetchChats,
     fetchStories,
+    noteConfirmedDelete,
     loadActiveChatMessages,
     setSharedKeysCache,
     setChats,

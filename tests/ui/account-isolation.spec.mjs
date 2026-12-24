@@ -363,3 +363,89 @@ for (const source of ['cache', 'network']) {
     }, owner)).toEqual([]);
   });
 }
+
+for (const source of ['list', 'prewarm']) {
+  test(`confirmed deletion survives a pending ${source} reply and cold reopen`, async ({ page }) => {
+    const owner = 'delete-owner';
+    const own = { ...message('removed'), senderId: owner };
+    const ids = () => state(page).then(s => s.chats.find(c => c.id === 'group')?.messages.map(m => m.id));
+    const disk = () => page.evaluate(async () => {
+      const storage = await import('/src/utils/indexedDbHelper.js');
+      return {
+        preview: (await storage.getCachedChatList('delete-owner'))?.find(c => c.id === 'group')?.messages.map(m => m.id),
+        history: (await storage.getCachedMessagesForChat('group', 'delete-owner'))?.map(m => m.id)
+      };
+    });
+    await login(page, owner);
+    await complete(page, 0, [chat('group', [own])]);
+    await expect.poll(ids).toEqual(['removed']);
+    await expect.poll(() => disk().then(s => s.preview)).toEqual(['removed']);
+    const kind = source === 'list' ? 'chats' : 'messages';
+    if (source === 'list') await page.evaluate(() => { void window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+    const waiting = () => requests(page).then(rs => rs.findIndex(r => r.kind === kind && !r.done));
+    await expect.poll(waiting).toBeGreaterThan(0);
+    const index = await waiting();
+    await page.evaluate(async () => {
+      const { dataService } = await import('/src/services/dataLayer.js');
+      dataService.deleteMessage = async () => true;
+      await window.__accountIsolation.chat.deleteMessage('group', 'removed');
+    });
+    await expect.poll(ids).toEqual([]);
+    const adjacent = message('adjacent');
+    await complete(page, index, source === 'list' ? [chat('group', [own, adjacent])] : [own, adjacent]);
+    await expect.poll(ids).toEqual(['adjacent']);
+    const expectedPreview = source === 'list' ? ['adjacent'] : [];
+    await expect.poll(() => disk().then(s => s.preview)).toEqual(expectedPreview);
+    if (source === 'prewarm') await expect.poll(() => disk().then(s => s.history)).toEqual(['adjacent']);
+    await page.reload();
+    await login(page, owner);
+    await expect.poll(ids).toEqual(expectedPreview);
+  });
+}
+
+for (const source of ['sidebar', 'active history']) {
+  test(`ID-only delete excludes an unloaded row from an in-flight ${source} snapshot only`, async ({ page }) => {
+    await login(page, 'viewer');
+    await complete(page, 0, [chat('group', [])]);
+    await expect.poll(() => state(page).then(s => s.chats.length)).toBe(1);
+    const control = () => requests(page).then(rs => rs.findIndex(r => !r.done &&
+      (source === 'sidebar' ? r.kind === 'chats' : r.kind === 'messages' && r.limit === 100)));
+    const refresh = () => page.evaluate(source => {
+      const ctx = window.__accountIsolation.chat;
+      if (source === 'sidebar') void ctx.fetchChats({ prewarm: false });
+      else void ctx.loadActiveChatMessages('group');
+    }, source);
+    const ids = () => state(page).then(s => s.chats[0]?.messages.map(m => m.id));
+    const messages = [message('deleted'), message('peer')];
+    const rows = source === 'sidebar' ? [chat('group', messages)] : messages;
+    await refresh();
+    const i = await control();
+    await page.evaluate(() => window.__accountIsolation.emitMessageDelete({ id: 'deleted' }));
+    await complete(page, i, rows);
+    await expect.poll(ids).toEqual(['peer']);
+    // New requests remain authoritative; there is no permanent client blacklist.
+    await refresh();
+    await complete(page, await control(), rows);
+    await expect.poll(ids).toEqual(expect.arrayContaining(['deleted', 'peer']));
+  });
+}
+
+test('older prewarm cannot replace a live arrival following confirmed deletion', async ({ page }) => {
+  await login(page, 'viewer');
+  const removed = { ...message('removed'), senderId: 'viewer' };
+  await complete(page, 0, [chat('group', [removed])]);
+  const pending = () => requests(page).then(rs => rs.findIndex(r => r.kind === 'messages' && r.limit === 50 && !r.done));
+  await expect.poll(pending).toBeGreaterThan(0);
+  await page.evaluate(async (fresh) => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    dataService.deleteMessage = async () => true;
+    const ctx = window.__accountIsolation.chat;
+    await ctx.deleteMessage('group', 'removed');
+    ctx.setChats(cs => cs.map(c => ({ ...c, messages: [...c.messages, fresh] })));
+  }, message('fresh'));
+  await complete(page, await pending(), [message('earlier'), removed]);
+  // Wait for the provider commit after resolving the queued prewarm. The fresh
+  // row must survive and the stale cache must not be written.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await state(page)).chats[0].messages.map(m => m.id)).toEqual(['fresh']);
+});

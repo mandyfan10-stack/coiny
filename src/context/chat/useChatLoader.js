@@ -1,5 +1,5 @@
 import { hasNewerMessageRevision, preserveMessageRevisions } from '../../utils/messageContent.ts';
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { dataService } from '../../services/dataLayer';
 import {
   getOfflineAttachment,
@@ -25,6 +25,32 @@ const isLocalPending = (message) => message.isPending || message.isOptimistic ||
 // in from disk or an earlier list response aren't authoritative over the server.
 function markSnapshot(messages, reactionArrays) {
   for (const m of messages || []) if (Array.isArray(m.reactions)) reactionArrays.add(m.reactions);
+}
+
+// A read keeps its starting cursor. Only confirmations *after* that point
+// can invalidate its response. The journal holds just the empty tail, so old
+// entries are collectible as soon as the corresponding reads complete.
+function createDeletionJournal() {
+  let tail = {};
+  return {
+    checkpoint: () => tail,
+    confirm(chatId, id) {
+      if (!id) return;
+      const next = {};
+      Object.assign(tail, { chatId, id, next });
+      tail = next;
+    }
+  };
+}
+
+function excludeDeleted(messages, chatId, cursor) {
+  if (!cursor.next) return messages;
+  const removed = new Set();
+  for (let node = cursor; node.next; node = node.next) {
+    // ID-only realtime events carry the message table's global primary key.
+    if (!node.chatId || node.chatId === chatId) removed.add(node.id);
+  }
+  return removed.size ? messages.filter(m => !removed.has(m.id)) : messages;
 }
 
 function readStateForViewer(message, viewerId, live) {
@@ -80,6 +106,7 @@ export function useChatLoader({
     sessionRef.current = { userId: currentUserId, active: true };
   }
   const session = sessionRef.current;
+  const deletions = useMemo(createDeletionJournal, [session]);
   const isCurrentSession = useCallback(() => sessionRef.current === session && session.active, [session]);
   const setSessionSharedKeys = useCallback((updater) => {
     if (!isCurrentSession()) return;
@@ -142,14 +169,19 @@ export function useChatLoader({
   useEffect(() => {
     if (!currentUserId) return;
     let active = true;
-    getCachedChatList(currentUserId).then((cached) => {
-      if (active && isCurrentSession() && Array.isArray(cached) && cached.length > 0) {
-        for (const chat of cached) markSnapshot(chat.messages, snapshotReactionArrays.current);
-        setChats((prev) => (active && isCurrentSession() && (!prev || prev.length === 0) ? cached : prev));
-      }
-    }).catch(() => {});
+    const hydrate = async () => {
+      const cursor = deletions.checkpoint();
+      const cached = await getCachedChatList(currentUserId);
+      if (!active || !isCurrentSession() || !Array.isArray(cached) || !cached.length) return;
+      const chats = cached.map(chat => {
+        markSnapshot(chat.messages, snapshotReactionArrays.current);
+        return { ...chat, messages: excludeDeleted(chat.messages || [], chat.id, cursor) };
+      });
+      setChats(prev => active && isCurrentSession() && !prev?.length ? chats : prev);
+    };
+    void hydrate().catch(() => {});
     return () => { active = false; };
-  }, [currentUserId, isCurrentSession, setChats]);
+  }, [currentUserId, isCurrentSession, setChats, deletions]);
 
   const prewarmTopChats = useCallback((chatList, request) => {
     const current = () => isCurrentSession() && appliedList.current === request;
@@ -161,10 +193,11 @@ export function useChatLoader({
         if (!current()) return;
         if (!chat || chat.id === activeChatIdRef.current) continue;
         try {
+          const cursor = deletions.checkpoint();
           const baseline = new Map((chatsRef.current.find(c => c.id === chat.id)?.messages || [])
             .map(message => [message.id, message.reactions]));
           const stored = await getCachedMessages(chat.id, currentUserId);
-          const cached = stored?.filter((message) => !isLocalPending(message));
+          const cached = excludeDeleted(stored || [], chat.id, cursor).filter((message) => !isLocalPending(message));
           if (!current()) return;
           if (cached && cached.length > 1) {
             markSnapshot(cached, snapshotReactionArrays.current);
@@ -194,15 +227,19 @@ export function useChatLoader({
             setSharedKeysCache: setSessionSharedKeys
           });
 
-          const decrypted = await Promise.all(
+          const decrypted = excludeDeleted(await Promise.all(
             msgs.map((m) => decryptMessageFields(m, sharedKey, chat.type === 'personal'))
-          );
+          ), chat.id, cursor);
           if (!current()) return;
           markSnapshot(decrypted, snapshotReactionArrays.current);
 
           setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
             if (current() && c.id === chat.id && (!c.messages || c.messages.length <= 1)) {
               const preview = c.messages?.[0];
+              // This background read cannot disprove a newer live arrival.
+              // Leave the visible row and its cache alone rather than replace
+              // them with an incomplete page.
+              if (preview && !baseline.has(preview.id) && !decrypted.some(m => m.id === preview.id)) return c;
               const messages = preview && baseline.get(preview.id) !== preview.reactions
                 ? decrypted.map(m => m.id === preview.id ? { ...m, reactions: preview.reactions } : m)
                 : decrypted;
@@ -223,11 +260,12 @@ export function useChatLoader({
     } else {
       setTimeout(runPrewarm, 500);
     }
-  }, [currentUser, currentUserId, isCurrentSession, session, chatsRef, setChats, setSessionSharedKeys, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [currentUser, currentUserId, isCurrentSession, session, deletions, chatsRef, setChats, setSessionSharedKeys, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   const fetchChats = useCallback(async ({ prewarm = true } = {}) => {
     if (!currentUserId || !isCurrentSession()) return;
     const request = ++listSequence.current;
+    const cursor = deletions.checkpoint();
     // A newer failed request cannot invalidate an older successful one. Only
     // a fully formatted, accepted response advances the publication watermark.
     const current = () => isCurrentSession() && request >= appliedList.current;
@@ -293,7 +331,7 @@ export function useChatLoader({
       }
 
       const updatedChats = formattedChats.map((c) => {
-        const baseMessages = Array.isArray(c.messages) ? c.messages : [];
+        const baseMessages = excludeDeleted(Array.isArray(c.messages) ? c.messages : [], c.id, cursor);
         const confirmedIds = new Set(baseMessages.map((message) => message.id));
         const pendingMsgs = localQueue
           .filter((q) => q && q.chatId === c.id && !confirmedIds.has(q.optimisticId))
@@ -312,7 +350,7 @@ export function useChatLoader({
           }));
 
         return pendingMsgs.length > 0
-          ? { ...c, messages: [...baseMessages, ...pendingMsgs] }
+          ? { ...c, messages: [...baseMessages, ...excludeDeleted(pendingMsgs, c.id, cursor)] }
           : { ...c, messages: baseMessages };
       });
 
@@ -378,10 +416,11 @@ export function useChatLoader({
     } catch (e) {
       if (current()) console.error('Failed to load chats', e);
     }
-  }, [currentUserId, currentUser?.name, isCurrentSession, session, chatsRef, setSessionSharedKeys, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, prewarmTopChats]);
+  }, [currentUserId, currentUser?.name, isCurrentSession, session, deletions, chatsRef, setSessionSharedKeys, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, prewarmTopChats]);
 
   const loadActiveChatMessages = useCallback(async (chatId, { reconcile = false } = {}) => {
     if (!chatId || !currentUser || !isCurrentSession()) return;
+    const deleteCursor = deletions.checkpoint();
     const existingChat = chatsRef.current.find((chat) => chat.id === chatId);
     const initialMessages = existingChat?.messages || [];
     const request = {
@@ -429,6 +468,10 @@ export function useChatLoader({
       );
       if (!isCurrentRequest()) return;
       const snapshot = createHistorySnapshot(decryptedMsgs, page.length === PAGE_SIZE ? PAGE_SIZE : decryptedMsgs.length + 1);
+      // Even a row first seen after this request started can be deleted.
+      // Keep pagination based on the original page, not the filtered rows.
+      const accepted = excludeDeleted(decryptedMsgs, chatId, deleteCursor);
+      if (accepted !== decryptedMsgs) snapshot.ids = new Set(accepted.map(m => m.id));
       historySnapshotsRef.current.set(chatId, snapshot);
 
       // Seamless Merge: preserve local optimistic & unlocked bodies without visual jumps
@@ -440,7 +483,7 @@ export function useChatLoader({
         // This response cannot establish the continued existence of a known
         // row removed while its SELECT was in flight. Keep the server cursor
         // from the unfiltered page so a removal never skips the next page.
-        const merged = decryptedMsgs.flatMap(incoming => {
+        const merged = accepted.flatMap(incoming => {
           const existing = existingById.get(incoming.id);
           if (!existing && request.baselineReactions.has(incoming.id) && !request.pendingIds.has(incoming.id)) {
             snapshot.ids.delete(incoming.id);
@@ -497,7 +540,7 @@ export function useChatLoader({
         setIsChatLoading((prev) => ({ ...prev, [chatId]: false }));
       }
     }
-  }, [currentUser, currentUserId, isCurrentSession, setSessionSharedKeys, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [currentUser, currentUserId, isCurrentSession, deletions, setSessionSharedKeys, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   const loadOlderMessages = useCallback(async (chatId) => {
     if (!currentUser || !isCurrentSession()) return 0;
@@ -688,6 +731,7 @@ export function useChatLoader({
   }, [activeChatId, e2eePrivateKey, isCurrentSession, loadActiveChatMessages]);
 
   return {
+    noteConfirmedDelete: deletions.confirm,
     messagePagination,
     isChatLoading,
     isSyncing,

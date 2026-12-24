@@ -65,7 +65,13 @@ supabase.auth.onAuthStateChange = (callback) => {
 supabase.from = () => ({ update: () => ({ eq: async () => ({ data: null, error: null }) }) });
 supabase.channel = () => {
   const channel = {
-    on: () => channel, subscribe: () => channel, unsubscribe: async () => {},
+    on(event, filter, callback) {
+      if (event === 'postgres_changes' && filter.table === 'messages' && filter.event === 'DELETE') {
+        controller.emitMessageDelete = (old) => callback({ old });
+      }
+      return channel;
+    },
+    subscribe: () => channel, unsubscribe: async () => {},
     send: async () => {}, presenceState: () => ({}), track: async () => {}
   };
   return channel;

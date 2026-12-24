@@ -722,11 +722,26 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
     const generation = databaseGeneration;
     const db = await initOfflineDB();
     assertDatabaseGeneration(generation);
-    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME], 'readwrite');
+    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME, CHATS_CACHE_STORE_NAME], 'readwrite');
     const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
     const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
     const owner = userContext(userId);
     const id = String(messageId);
+    // The sidebar hydrates from a separate owner-scoped snapshot even when
+    // no history request is pending. Remove its preview in the same commit.
+    const lists = tx.objectStore(CHATS_CACHE_STORE_NAME);
+    const list = lists.get(`chats:${owner}`);
+    list.onsuccess = () => {
+      const row = list.result;
+      if (!Array.isArray(row?.chats)) return;
+      let changed = false;
+      const chats = row.chats.map(chat => {
+        if ((chatId && chat.id !== chatId) || !Array.isArray(chat.messages) || !chat.messages.some(m => m.id === id)) return chat;
+        changed = true;
+        return { ...chat, messages: chat.messages.filter(m => m.id !== id) };
+      });
+      if (changed) lists.put({ ...row, chats });
+    };
     const request = cache.get(id);
     request.onsuccess = () => {
       const row = request.result;
