@@ -77,6 +77,35 @@ test('Android checksum verifies next to downloaded APK without a release subdire
   assert.equal(check.status, 0, check.stderr);
 });
 
+test('Windows staging never relabels a different build as the tagged installer', onLinux, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'coiny-nsis-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const built = join(dir, 'dist-electron');
+  await mkdir(built);
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const product = pkg.build.productName;
+  await writeFile(join(dir, 'package.json'), JSON.stringify(pkg));
+  const tag = '1.20.97';
+  const exact = join(built, `${product} Setup ${tag}.exe`);
+  const release = join(dir, 'release');
+  const staged = join(release, `CoinGram-Setup-${tag}.exe`);
+  const run = () => spawnSync('bash', ['-euc', stepShell('Stage tagged Windows installer')], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_REF_NAME: 'v' + tag }
+  });
+  await writeFile(join(built, `${product} Setup 1.20.96.exe`), 'previous');
+  await writeFile(join(built, `Other Setup ${tag}.exe`), 'unrelated');
+  assert.notEqual(run().status, 0);
+  await assert.rejects(readFile(staged), { code: 'ENOENT' });
+  await writeFile(exact, '');
+  assert.notEqual(run().status, 0);
+  await assert.rejects(readFile(staged), { code: 'ENOENT' });
+  const bytes = Buffer.from([0, 0x80, 0xff, 13, 10]);
+  await writeFile(exact, bytes);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(await readFile(staged), bytes);
+});
+
 test('release uploads only intact, version-matched installer/checksum pairs', onLinux, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'coiny-downloads-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -8,7 +8,7 @@ const chatActions = await readFile(new URL('../src/context/chat/useChatActions.j
 const chatService = await readFile(new URL('../src/services/chatService.js', import.meta.url), 'utf8');
 const sidebar = await readFile(new URL('../src/components/Sidebar.jsx', import.meta.url), 'utf8');
 const drawer = await readFile(new URL('../src/components/MainMenuDrawer.jsx', import.meta.url), 'utf8');
-const modal = await readFile(new URL('../src/components/NewChatModal.jsx', import.meta.url), 'utf8');
+const modal = await readFile(new URL('../src/components/NewChatProfileSearch.jsx', import.meta.url), 'utf8');
 const personalChatMigration = await readFile(new URL('../supabase/migrations/20260726125251_ensure_personal_chat.sql', import.meta.url), 'utf8');
 const privateWrapperMigration = await readFile(new URL('../supabase/migrations/20260726125625_move_personal_chat_function_private.sql', import.meta.url), 'utf8');
 
@@ -23,7 +23,7 @@ test('search requests abort on query changes and ignore stale results', () => {
   assert.match(sidebar, /const controller = new AbortController\(\)/);
   assert.match(sidebar, /if \(!cancelled\) setGlobalResults/);
   assert.match(sidebar, /controller\.abort\(\)/);
-  assert.match(modal, /if \(!cancelled\) setMemberResults/);
+  assert.match(modal, /if \(!controller\.signal\.aborted\) setCompleted/);
 });
 
 test('global results open existing personal chats instead of hiding or duplicating them', () => {

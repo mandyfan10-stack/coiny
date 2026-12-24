@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useId } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { useCalls } from '../../context/CallContext';
@@ -71,6 +71,9 @@ export default function CallOverlay() {
   const connectSoundPlayedRef = useRef(false);
   const acceptBtnRef = useRef(null);
   const rejectBtnRef = useRef(null);
+  const sizeToggleRef = useRef(null);
+  const bubbleStatusId = useId();
+  const focusSizeToggle = useRef(false);
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const containerRef = useRef(null);
@@ -104,20 +107,22 @@ export default function CallOverlay() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // V6: Escape ends/rejects; ignore when typing in inputs under non-blocking overlay.
+  // Expanded calls are non-modal. A key from the chat or another dialog
+  // belongs to that surface; it must never hang up a background call.
+  const onCallKeyDown = (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return;
+    if (callState.status === 'ended' || event.target.isContentEditable || event.target.closest?.('input, textarea')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (callState.status === 'incoming') rejectCall();
+    else endCall();
+  };
+
   useEffect(() => {
-    if (callState.status === 'idle' || callState.status === 'ended') return undefined;
-    const onKey = (e) => {
-      if (e.key !== 'Escape') return;
-      const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
-      e.preventDefault();
-      if (callState.status === 'incoming') rejectCall();
-      else endCall();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [callState.status, rejectCall, endCall]);
+    if (!focusSizeToggle.current) return;
+    focusSizeToggle.current = false;
+    sizeToggleRef.current?.focus({ preventScroll: true });
+  }, [isMinimized]);
 
   // V6: focus Accept on incoming; light Tab trap between accept/reject.
   useEffect(() => {
@@ -387,26 +392,28 @@ export default function CallOverlay() {
 
   if (callState.status === 'idle') return null;
 
-  if (isMinimized) {
+  if (isMinimized && !isIncoming) {
     return (
-      <div
+      <button
+        type="button"
+        ref={sizeToggleRef}
         className="call-minimized-bubble"
         style={{ left: `${bubblePos.x}px`, top: `${bubblePos.y}px` }}
         onMouseDown={handleBubbleMouseDown}
         onTouchStart={handleBubbleTouchStart}
-        onClick={handleBubbleClick}
+        onClick={(event) => { focusSizeToggle.current = handleBubbleClick(event); }}
         title="Развернуть звонок"
-        role="region"
-        aria-label={`Активный звонок: ${displayName}, ${statusText}`}
+        aria-label={`Развернуть звонок: ${displayName}`}
+        aria-describedby={bubbleStatusId}
       >
-        <div className="call-bubble-avatar">
+        <span className="call-bubble-avatar">
           {renderAvatar(avatarContent, isGroupCall ? chatAvatarFallback(activeChat) : personAvatarFallback({ name: displayName }))}
-        </div>
+        </span>
         {callState.status === 'connected' && callState.webrtcState === 'connected' && (
-          <div className="call-bubble-pulse" />
+          <span className="call-bubble-pulse" />
         )}
-        <div className="call-bubble-timer">{statusText}</div>
-      </div>
+        <span id={bubbleStatusId} className="call-bubble-timer">{statusText}</span>
+      </button>
     );
   }
 
@@ -452,6 +459,7 @@ export default function CallOverlay() {
   return (
     <div
       className={`call-overlay-wrapper ${callState.status !== 'idle' ? 'active' : ''} ${!isIncoming ? 'non-blocking' : ''} ${isCompact ? 'is-compact' : ''}`}
+      onKeyDown={onCallKeyDown}
       {...wrapperProps}
     >
       <div
@@ -492,7 +500,11 @@ export default function CallOverlay() {
               <button
                 type="button"
                 className="call-action-icon-btn"
-                onClick={() => setIsMinimized(true)}
+                ref={sizeToggleRef}
+                onClick={() => {
+                  focusSizeToggle.current = true;
+                  setIsMinimized(true);
+                }}
                 title="Свернуть"
               >
                 <Minimize2 size={15} />

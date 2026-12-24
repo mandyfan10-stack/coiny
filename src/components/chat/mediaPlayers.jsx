@@ -434,7 +434,7 @@ function VideoMessagePlayer({ videoUrl }) {
 
 
   return (
-    <div className="round-video-wrapper" onClick={togglePlaybackAndMute}>
+    <div className="round-video-wrapper">
       <video
         ref={videoRef}
         src={videoUrl}
@@ -460,15 +460,17 @@ function VideoMessagePlayer({ videoUrl }) {
         />
       </svg>
 
-      {!isPlaying && (
-        <div className="video-mute-icon-overlay" style={{ top: '55%', left: '50%', transform: 'translate(-50%, -50%)', width: '36px', height: '36px', fontSize: '14px', position: 'absolute', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Play size={16} fill="currentColor" style={{ marginLeft: '2px' }} />
-        </div>
-      )}
-
-      <div className="video-mute-icon-overlay" onClick={handleMuteBtnClick} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-      </div>
+      <button type="button" className="round-video-playback" onClick={togglePlaybackAndMute}
+        aria-label={isMuted ? 'Воспроизвести видеосообщение со звуком' :
+          isPlaying ? 'Приостановить видеосообщение' : 'Воспроизвести видеосообщение'}>
+        {!isPlaying && <span className="round-video-play-icon" aria-hidden="true">
+          <Play size={16} fill="currentColor" />
+        </span>}
+      </button>
+      <button type="button" className="video-mute-icon-overlay" onClick={handleMuteBtnClick}
+        aria-label={isMuted ? 'Включить звук видеосообщения' : 'Выключить звук видеосообщения'}>
+        {isMuted ? <VolumeX size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+      </button>
     </div>
   );
 }

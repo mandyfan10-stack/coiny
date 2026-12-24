@@ -116,7 +116,7 @@ test('stories and calls keep controls reachable without decorative effects',asyn
  await expect(page.locator('.call-card')).toBeVisible();
  for(const size of sizes){await page.setViewportSize(size);await inside(page,'.call-card');}
  await expect(page.locator('.wave-pulse')).toHaveCount(0);
- await page.keyboard.press('Escape');await expect(page.locator('.call-card')).toHaveCount(0);
+ await page.getByRole('button',{name:'Свернуть',exact:true}).press('Escape');await expect(page.locator('.call-card')).toHaveCount(0);
 });
 
 test('update dialog scrolls its content and retains keyboard dismissal',async({page})=>{
@@ -318,4 +318,52 @@ test('group owner removing a member can cancel or retry a failed removal without
  await expect(info).toContainText('Команда Coiny');
  await expect(anna).toBeVisible();
  await expect(info.getByRole('button', { name: 'Действия' })).toHaveCount(0);
+});
+
+test('Escape in chat info never hangs up an active or minimized call', async ({page}) => {
+  await ready(page);
+  await page.getByRole('button', {name:'Информация',exact:true}).click();
+  const start = page.getByTestId('start-call');
+  await start.click();
+  const card = page.locator('.call-card');
+  await expect(card).toBeVisible();
+  await start.focus();
+  await page.keyboard.press('Escape');
+  await expect(card).toBeVisible();
+  await card.getByRole('button', {name:'Свернуть',exact:true}).click();
+  const restore = page.getByRole('button', {name:/^Развернуть звонок/});
+  await expect(restore).toBeFocused();
+  await restore.press('Escape');
+  await expect(restore).toBeVisible();
+  const box = await restore.boundingBox();
+  await page.mouse.move(box.x + 32, box.y + 32);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 24, box.y - 16, {steps: 6});
+  await page.mouse.up();
+  await expect(restore).toBeVisible(); // dragging is not activation
+  await expect.poll(async () => (await restore.boundingBox()).x).toBeLessThan(box.x - 12);
+  for (const key of ['Enter','Space']) {
+    await restore.press(key);
+    const minimize = card.getByRole('button', {name:'Свернуть',exact:true});
+    await expect(minimize).toBeFocused();
+    if (key === 'Enter') await minimize.press('Space');
+  }
+  await card.getByRole('button', {name:'Свернуть',exact:true}).press('Escape');
+  await expect(card).toHaveCount(0);
+});
+
+test('a minimized dialing call stays minimized when answered; the next incoming call is visible', async ({page}) => {
+  await ready(page);
+  await page.evaluate(()=>window.__interfaceTest.setCallState({status:'calling',chatId:'anna',callId:'1'}));
+  await page.getByRole('button', {name:'Свернуть',exact:true}).click();
+  await page.evaluate(()=>window.__interfaceTest.setCallState(s=>({...s,status:'connected',webrtcState:'connected'})));
+  await expect(page.locator('.call-bubble-timer')).toHaveText(/\d+:\d+/);
+  await expect(page.locator('.call-card')).toHaveCount(0);
+  await page.evaluate(()=>window.__interfaceTest.setCallState({status:'idle'}));
+  await expect(page.locator('.call-minimized-bubble')).toHaveCount(0);
+  await page.evaluate(()=>window.__interfaceTest.setCallState({status:'incoming',chatId:'anna',callId:'2'}));
+  const incoming = page.getByRole('dialog',{name:/Входящий звонок/});
+  await expect(incoming.getByRole('button',{name:'Ответить на звонок'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(incoming).toHaveCount(0);
 });

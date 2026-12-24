@@ -262,27 +262,26 @@ jobs:
       - name: Run Electron security tests
         run: npm run test:desktop
 
-      - name: Package installer and verify Authenticode
+      - name: Stage tagged Windows installer
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          PRODUCT="$(node -p "require('./package.json').build.productName")"
+          source="dist-electron/${PRODUCT} Setup ${VERSION}.exe"
+          if [[ ! -f "$source" || ! -s "$source" ]]; then
+            echo "::error::Missing or empty tagged NSIS installer: $source" >&2
+            exit 1
+          fi
+          mkdir -p release
+          cp -- "$source" "release/CoinGram-Setup-${VERSION}.exe"
+
+      - name: Checksum installer and verify Authenticode
         shell: pwsh
         env:
           EXPECT_SIGNED: ${{ steps.win_cert.outputs.signed }}
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $candidates = @(
-            "dist-electron\CoinGram Setup $version.exe",
-            "dist-electron\Coiny Setup $version.exe"
-          )
-          $found = Get-ChildItem -Path dist-electron -Filter "*Setup*.exe" -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty FullName
-          $candidates = @($candidates + $found) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
-          if (-not $candidates) {
-            throw "Installer not found under dist-electron (looked for CoinGram/Coiny Setup $version.exe)"
-          }
-          $source = $candidates[0]
-          Write-Host "Using installer: $source"
-          New-Item -ItemType Directory -Path release -Force | Out-Null
           $target = "release\CoinGram-Setup-$version.exe"
-          Copy-Item -LiteralPath $source -Destination $target -Force
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
           "$hash  $([IO.Path]::GetFileName($target))" | Set-Content -LiteralPath "$target.sha256" -Encoding ascii
           Write-Host "SHA-256: $hash"

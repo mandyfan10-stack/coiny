@@ -290,3 +290,92 @@ for (const activation of ['keyboard', 'pointer']) {
     await expect(page.locator('.message-row').filter({ hasText: 'первое сообщение' })).toHaveCount(1);
   });
 }
+
+for (const [type, title, action] of [
+  ['personal', 'Новый чат', 'Создать чат'],
+  ['group', 'Создать группу', 'Создать группу'],
+  ['channel', 'Создать канал', 'Создать канал']
+]) {
+  const start = async page => {
+    await ready(page, '?list');
+    if (type !== 'personal') await page.locator('.sidebar-menu-trigger').click();
+    await page.getByRole('button', { name: type === 'personal' ? /^(Новый|Создать) чат$/ : action, exact: true }).click();
+    const modal = page.getByRole('dialog', { name: title, exact: true });
+    await expect(modal).toBeVisible();
+    return modal;
+  };
+
+  test(`new-chat ${type}: failed profile lookup can retry without losing the query`, async ({ page }) => {
+    const modal = await start(page);
+    const input = modal.getByRole('searchbox', { name: 'Поиск пользователей' });
+    // Drive only the fixture's search boundary. Nothing is sent to Supabase.
+    await page.evaluate(async () => {
+      const { dataService } = await import('/src/services/dataLayer.js');
+      const original = dataService.searchProfiles;
+      const calls = window.__lookupCalls = [];
+      dataService.searchProfiles = async (q, ...rest) => {
+        calls.push(q);
+        if (calls.length === 1) throw Error('fixture offline');
+        return q === 'нет' ? [] : original(q, ...rest);
+      };
+    });
+    await input.fill('@anna');
+    await expect(modal.getByRole('alert')).toContainText('Не удалось');
+    await expect(modal.getByText(/не найден/i)).toHaveCount(0);
+    await modal.getByRole('button', { name: 'Повторить поиск' }).click();
+    await expect(input).toHaveValue('@anna');
+    await expect(modal.getByRole('button', { name: /Анна.*@anna/ })).toBeVisible();
+    expect(await page.evaluate(() => window.__lookupCalls)).toEqual(['anna', 'anna']);
+    await input.fill('нет');
+    await expect(modal.getByText(/не найден/i)).toBeVisible();
+    await expect(modal.getByRole('button', { name: 'Повторить поиск' })).toHaveCount(0);
+  });
+
+  if (type !== 'personal') test(`new-chat ${type}: searching for members never implicitly publishes an empty group or channel`, async ({ page }) => {
+    const modal = await start(page);
+    const input = modal.getByRole('searchbox');
+    await modal.getByRole('textbox').fill('Учебный чат');
+    await input.fill('anna');
+    await input.press('Enter');
+    await expect(modal).toBeVisible();
+    await expect(input).toBeFocused();
+    expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat'))).toHaveLength(0);
+    const anna = modal.getByRole('button', { name: /Анна.*@anna/ });
+    await anna.focus();
+    await page.keyboard.press('Space');
+    await expect(input).toBeFocused();
+    const remove = modal.getByRole('button', { name: 'Убрать из списка: Анна' });
+    await expect(remove).toBeVisible();
+    await input.fill('oleg');
+    await modal.getByRole('button', { name: /Олег.*@oleg/ }).click();
+    await remove.click();
+    await expect(input).toBeFocused();
+    await modal.getByRole('button', { name: action, exact: true }).click();
+    const creations = await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat'));
+    expect(creations).toHaveLength(1);
+    expect(creations[0]).toMatchObject({ name: 'Учебный чат', type, members: ['preview-oleg'] });
+  });
+}
+
+test('new-chat group: rejecting an abandoned lookup cannot hide newer members', async ({ page }) => {
+  await ready(page, '?list');
+  await page.locator('.sidebar-menu-trigger').click();
+  await page.getByRole('button', { name: 'Создать группу', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'Создать группу' });
+  await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    const original = dataService.searchProfiles;
+    dataService.searchProfiles = (query, ...args) => query === 'old'
+      ? new Promise((_, reject) => { window.__rejectOldLookup = () => reject(Error('fixture: superseded')); })
+      : original(query, ...args);
+  });
+  const input = modal.getByRole('searchbox');
+  await input.fill('old');
+  await expect.poll(() => page.evaluate(() => typeof window.__rejectOldLookup)).toBe('function');
+  await input.fill('anna');
+  const result = modal.getByRole('button', { name: /Анна.*@anna/ });
+  await expect(result).toBeVisible();
+  await page.evaluate(() => window.__rejectOldLookup());
+  await expect(result).toBeVisible();
+  await expect(modal.getByRole('alert')).toHaveCount(0);
+});

@@ -474,6 +474,10 @@
 .call-minimized-bubble {
   position: fixed;
   z-index: 2100;
+  appearance: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
   width: 64px;
   height: 64px;
   border-radius: 50%;
@@ -486,6 +490,11 @@
   cursor: pointer;
   animation: bubblePulse 2s infinite;
   user-select: none;
+}
+
+.call-minimized-bubble:focus-visible {
+  outline: 2px solid var(--accent-color, #3390ec);
+  outline-offset: 3px;
 }
 
 @keyframes bubblePulse {

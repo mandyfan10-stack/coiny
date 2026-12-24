@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { loadMessages, message, video as noteClip } from './message-layout-helpers.mjs';
 const circumference = 2 * Math.PI * 88;
 const fixture = '/tests/ui/video-note-progress-fixture.html';
 async function ready(page) {
@@ -80,4 +81,52 @@ test('buffering stops animation and unmount cancels pending ring updates', async
   await page.getByRole('button', { name: 'Показать / скрыть' }).click();
   await expect(page.locator('video')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__ringFrames.size)).toBe(0);
+});
+
+test('keyboard reaches both video-note controls and toggles playback without losing focus', async ({ page }) => {
+  await ready(page);
+  const video = page.locator('.round-video-wrapper video');
+  await video.evaluate(el => { el.playbackRate = .1; });
+  const primary = page.getByRole('button', { name: 'Воспроизвести видеосообщение со звуком', exact: true });
+  const pause = page.getByRole('button', { name: 'Приостановить видеосообщение', exact: true });
+  const resume = page.getByRole('button', { name: 'Воспроизвести видеосообщение', exact: true });
+  await page.getByRole('button', { name: 'Показать / скрыть' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(primary).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(pause).toBeFocused();
+  await expect.poll(() => video.evaluate(el => [el.paused, el.muted])).toEqual([false, false]);
+  await page.keyboard.press('Space');
+  await expect(resume).toBeFocused();
+  await expect.poll(() => video.evaluate(el => el.paused)).toBe(true);
+  await page.keyboard.press('Tab');
+  const mute = page.getByRole('button', { name: 'Выключить звук видеосообщения' });
+  await expect(mute).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('button', { name: 'Включить звук видеосообщения' })).toBeFocused();
+  await expect.poll(() => video.evaluate(el => [el.paused, el.muted])).toEqual([true, true]);
+});
+
+test('sound control fits inside the round clip and works independently by touch or mouse', async ({ page, isMobile }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, [message('round-control', 'Видеосообщение', { senderId: 'peer', media: noteClip })]);
+  const player = page.locator('[data-message-id="round-control"] .round-video-wrapper');
+  const media = player.locator('video');
+  await expect.poll(() => media.evaluate(el => el.readyState)).toBeGreaterThanOrEqual(2);
+  await media.evaluate(el => el.pause());
+  const sound = player.getByRole('button', { name: 'Включить звук видеосообщения' });
+  await expect(sound).toBeVisible();
+  await sound.scrollIntoViewIfNeeded();
+  const target = await sound.boundingBox();
+  expect(target.width).toBeGreaterThanOrEqual(44);
+  expect(target.height).toBeGreaterThanOrEqual(44);
+  const hit = await sound.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    return [[0, 0], [15, 0], [0, 15], [-15, 0], [0, -15]].every(([dx, dy]) => button.contains(document.elementFromPoint(cx + dx, cy + dy)));
+  });
+  expect(hit).toBe(true);
+  if (isMobile) await sound.tap(); else await sound.click();
+  await expect.poll(() => media.evaluate(el => [el.paused, el.muted])).toEqual([true, false]);
+  await expect(page.getByRole('dialog', { name: 'Действия с сообщением' })).toHaveCount(0);
 });

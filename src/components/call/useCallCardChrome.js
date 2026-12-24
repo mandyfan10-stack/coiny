@@ -201,16 +201,19 @@ export function useCallCardChrome(callStatus) {
   }, [bubblePos.x, bubblePos.y, handleBubbleTouchMove, handleBubbleTouchEnd]);
 
   const handleBubbleClick = useCallback((e) => {
-    if (clickPrevented.current) {
+    if (clickPrevented.current && e.detail !== 0) {
       e.stopPropagation();
-      return;
+      return false;
     }
     setIsMinimized(false);
+    return true;
   }, []);
 
+  // Answering the same outgoing call must not reopen or reposition its window.
+  const chromeStage = callStatus === 'calling' ? 'connected' : callStatus;
   useEffect(() => {
-    if (callStatus !== 'idle') {
-      setIsMinimized(false);
+    setIsMinimized(false);
+    if (chromeStage !== 'idle') {
       setCardPos({
         x: Math.max(12, window.innerWidth / 2 - 160),
         y: Math.max(12, window.innerHeight / 2 - 220)
@@ -222,7 +225,7 @@ export function useCallCardChrome(callStatus) {
     } else {
       setCardPos(null);
     }
-  }, [callStatus]);
+  }, [chromeStage]);
 
   useEffect(() => {
     const handleResize = () => {

@@ -87,7 +87,7 @@ function Harness() {
     historyLoadStatus: Object.fromEntries(chats.map(item => [item.id, 'loaded'])), messagePagination: {},
     loadActiveChatMessages: noop, loadOlderMessages: noop, sendTypingStatus: noop,
     viewStory: setActiveStoryId, deleteStory: () => setActiveStoryId(null),
-    createChat: async (name, type) => { requests.push({ kind: 'createChat', name, type }); return { id: 'created' }; }, importStickerPack: noop,
+    createChat: async (name, type, members = []) => { requests.push({ kind: 'createChat', name, type, members: members.map(user => user.id) }); return { id: 'created' }; }, importStickerPack: noop,
     deleteChat: noop, clearChatMessages: noop, updateChatAvatar: noop, updateChatSettings: noop, addMemberToChat: addMember, toggleMemberRole: noop, openUserProfile: noop,
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
     openSavedMessages: () => ui.setActiveChatId('saved'),

@@ -12,3 +12,8 @@
 .new-chat-container button:focus-visible, .new-chat-container [role="button"]:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
 @media(max-width:768px) { .new-chat-container { width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px); }.new-chat-body { padding: 16px; } }
 @media(prefers-reduced-motion:reduce) { .new-chat-container { transition: none; } }
+
+.new-chat-container .member-results { max-height: 150px; overflow-y: auto; gap: 6px; }
+.member-results .search-user-item { min-height: 44px; padding: 6px 10px; gap: 8px; }
+.member-results .chat-avatar { width: 28px; height: 28px; min-width: 28px; font-size: 12px; }
+.search-failure { flex-direction: column; }

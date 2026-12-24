@@ -710,3 +710,42 @@ for (const first of ['A', 'B']) {
     await advancing(page, await snapshot(page));
   });
 }
+
+test('minimized calls keep both negotiated peers and live microphone tracks through keyboard restore', async ({page}) => {
+  await open(page, '?overlay=A');
+  await page.getByRole('button', {name:'Start A', exact:true}).click();
+  await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  await page.getByRole('button', {name:'Свернуть', exact:true}).press('Enter');
+  const restore = page.getByRole('button', {name:/^Развернуть звонок/});
+  await expect(restore).toBeFocused();
+  const accept = page.getByRole('button', {name:'Accept B', exact:true});
+  await accept.click();
+  // Linux WebKit does not always focus a button from pointer input. Mimic
+  // a keyboard user in a separate surface; the caller must not consume Esc.
+  await accept.focus();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('status-A')).toHaveText('connected');
+  await expect(page.getByTestId('status-B')).toHaveText('connected');
+  // This is a window-lifecycle regression, independent of the host's network.
+  // Both production providers must negotiate native peers and keep their media;
+  // the existing transport tests separately assert packets and audio energy.
+  const mediaState = () => page.evaluate(() => {
+    const {pcs, captures} = window.__callTransportTest;
+    return {
+      stable: pcs.filter(pc => pc.signalingState === 'stable' && pc.localDescription && pc.remoteDescription).length,
+      streams: captures.map(capture => capture.stream.getAudioTracks().map(t => [t.id, t.readyState]))
+    };
+  });
+  await expect.poll(async () => (await mediaState()).stable).toBe(2);
+  const before = await mediaState();
+  expect(before.streams.map(tracks => tracks.map(([, state]) => state))).toEqual([['live'], ['live']]);
+  await expect(restore).toBeVisible();
+  await restore.press('Space');
+  await expect(page.getByRole('button', {name:'Свернуть', exact:true})).toBeFocused();
+  // Negotiation can briefly leave stable while normal SDP retry messages
+  // finish; compare the microphone identity, then wait for both peers again.
+  expect((await mediaState()).streams).toEqual(before.streams);
+  await expect.poll(async () => (await mediaState()).stable).toBe(2);
+  await page.getByRole('button',{name:'Завершить звонок',exact:true}).press('Enter');
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+});
