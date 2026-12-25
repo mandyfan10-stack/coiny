@@ -83,5 +83,6 @@ test('web, Android and Windows rebuild with production settings only; Pages uplo
     assert.doesNotMatch(content,/secrets\.QA_|E2E_USER|E2E_PASSWORD/);
   }
   assert.match(job('release','production-web'),/mjs artifact[\s\S]*name: production-web-dist\s*path: dist/);
-  assert.match(job('release','deploy'),/needs: production-web[\s\S]*name: production-web-dist\s*path: dist/);
+  const deploy = job('release','deploy');
+  assert.match(deploy, /name: production-web-dist\s*path: dist/);
 });

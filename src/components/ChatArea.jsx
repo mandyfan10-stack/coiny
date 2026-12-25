@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useChat } from '../context/ChatContext';
 import './ChatArea.css';
 import { ArrowDown, WifiOff } from 'lucide-react';
@@ -160,12 +160,20 @@ export default function ChatArea() {
   const [footerHeight, setFooterHeight] = useState(0);
 
   // ---- Typing indicator
-  const [isCurrentlyTyping, setIsCurrentlyTyping] = useState(false);
-  const isCurrentlyTypingRef = useRef(isCurrentlyTyping);
-  isCurrentlyTypingRef.current = isCurrentlyTyping;
-  const sendTypingStatusRef = useRef(sendTypingStatus);
-  sendTypingStatusRef.current = sendTypingStatus;
-  const typingTimeoutRef = useRef(null);
+  const typingVisit = useRef(null);
+  useLayoutEffect(() => {
+    const visit = typingVisit.current;
+    if (!visit || (visit.userId === currentUser?.id && visit.chatId === activeChat?.id)) return;
+    clearTimeout(visit.timer);
+    typingVisit.current = null;
+    // The next chat never started this indicator. Don't broadcast the previous
+    // account's activity from a different account after a session change.
+    if (visit.userId === currentUser?.id) visit.notify(visit.chatId, false);
+  }, [activeChat?.id, currentUser?.id]);
+  useLayoutEffect(() => () => {
+    clearTimeout(typingVisit.current?.timer);
+    typingVisit.current = null;
+  }, []);
 
   useEffect(() => {
     if (!isSelecting) return;
@@ -230,13 +238,6 @@ export default function ChatArea() {
     setForwarding(null);
     setOpenedImageUrl(null);
 
-    if (isCurrentlyTypingRef.current) {
-      setIsCurrentlyTyping(false);
-      sendTypingStatusRef.current(activeChat?.id, false);
-    }
-    if (typingTimeoutRef.current) {
-      clearTimeout(typingTimeoutRef.current);
-    }
   }, [activeChat?.id, currentUser?.id]);
 
   // The scroll-to-bottom button floats above the composer, whose height varies.
@@ -311,9 +312,11 @@ export default function ChatArea() {
   const cancelSelection = () => { setSelection(null); textareaRef.current?.focus({ preventScroll: true }); };
 
   const stopTyping = () => {
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    setIsCurrentlyTyping(false);
-    sendTypingStatus(activeChat.id, false);
+    const visit = typingVisit.current;
+    if (!visit) return;
+    clearTimeout(visit.timer);
+    typingVisit.current = null;
+    visit.notify(visit.chatId, false);
   };
 
   const handleSend = async () => {
@@ -366,16 +369,15 @@ export default function ChatArea() {
   const handleInputChange = (e) => {
     setInputVal(e.target.value);
 
-    if (!isCurrentlyTyping) {
-      setIsCurrentlyTyping(true);
-      sendTypingStatus(activeChat.id, true);
+    let visit = typingVisit.current;
+    if (!visit) {
+      visit = { userId: currentUser?.id, chatId: activeChat.id, notify: sendTypingStatus, timer: null };
+      typingVisit.current = visit;
+      visit.notify(visit.chatId, true);
     }
-    if (typingTimeoutRef.current) {
-      clearTimeout(typingTimeoutRef.current);
-    }
-    typingTimeoutRef.current = setTimeout(() => {
-      setIsCurrentlyTyping(false);
-      sendTypingStatus(activeChat.id, false);
+    clearTimeout(visit.timer);
+    visit.timer = setTimeout(() => {
+      if (typingVisit.current === visit) stopTyping();
     }, TYPING_IDLE_MS);
   };
 

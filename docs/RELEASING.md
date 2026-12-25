@@ -53,7 +53,7 @@ node --test tests/releaseWorkflowContracts.test.mjs tests/pagesAssetRetention.te
    git push origin v1.20.44
    ```
 
-Тег запускает `.github/workflows/release.yml`. Workflow повторно проверяет версию, запускает линтер и тесты, публикует GitHub Pages, собирает подписанный APK и Windows-установщик, затем создаёт GitHub Release.
+Тег запускает `.github/workflows/release.yml`. Workflow повторно проверяет версию, запускает линтер и тесты, собирает сайт, подписанный APK и Windows-установщик. GitHub Pages обновляется только после успешной сборки и проверок всех трёх платформ. Если одна из нативных сборок не прошла, сайт остаётся на прежней версии. GitHub Release создаётся после успешной выкладки Pages.
 
 ### Проверка скачанного установщика
 

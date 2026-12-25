@@ -370,7 +370,10 @@ jobs:
 
   deploy:
     name: Deploy GitHub Pages
-    needs: production-web
+    needs:
+      - production-web
+      - android
+      - windows
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

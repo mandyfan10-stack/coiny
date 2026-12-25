@@ -31,6 +31,16 @@ test('Electron EXE is a required release artifact', () => {
   assert.match(workflow, /Required Electron EXE is missing or empty/);
 });
 
+test('production Pages waits for the web build and both native installers', () => {
+  const deploy = workflow.match(/\n  deploy:\n([\s\S]*?)(?=\n  \w+:|$)/)?.[1] ?? '';
+  const required = deploy.match(/^    needs:\n((?:      - [\w-]+\n)+)/m)?.[1]
+    .trim().split(/\n/).map(line => line.trim().slice(2)).sort();
+  assert.deepEqual(required, ['android', 'production-web', 'windows']);
+  // Use GitHub's default success condition. A failed or cancelled platform
+  // must not be turned into a partial release by an always()/failure() gate.
+  assert.doesNotMatch(deploy, /^    if:/m);
+});
+
 test('release is published only after both installers and deployment succeed', () => {
   assert.match(workflow, /needs:\s*\n\s*- android\s*\n\s*- windows\s*\n\s*- deploy/);
   assert.match(workflow, /gh release create "\$GITHUB_REF_NAME" "\$\{files\[@\]\}"/);

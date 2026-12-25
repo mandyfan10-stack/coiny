@@ -97,7 +97,7 @@ function Harness() {
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
   acknowledgeDraft: async (...args) => { await drafts.acknowledgeDraft(...args); control.acknowledged++; },
   renderAvatar, getChatStatus: () => 'Группа', onlineUsers: new Set(), stories, activeStoryId, setActiveStoryId, typingStatuses: {},
-  installedStickers: [], sendTypingStatus: noop, viewStory: noop, isOnline: true, isChatLoading: {},
+  installedStickers: [], sendTypingStatus: (chatId, typing) => (control.typingEvents ||= []).push([user.id, chatId, typing]), viewStory: noop, isOnline: true, isChatLoading: {},
   historyLoadStatus: {}, messagePagination: {}, loadOlderMessages: noop, isSyncing: {} };
  return <AuthContext.Provider value={{ currentUser: user }}><E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: null }}>
   <ChatContext.Provider value={value}><div className={`app-container${activeChat ? ' active-chat-selected' : ''}`}><Sidebar/><ChatArea/></div><StoryViewer/></ChatContext.Provider>

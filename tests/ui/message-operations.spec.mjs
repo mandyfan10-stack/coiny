@@ -532,3 +532,31 @@ test('older send finishing after a revisit cannot unlock a later send', async ({
  await page.evaluate(() => window.__messageOperations.releaseSend());
  await expect(input(page)).toHaveValue('');
 });
+
+test('switching conversations stops typing in the origin, not the destination', async ({ page }) => {
+ await open(page);
+ await input(page).fill('Пишу в первом чате');
+ await select(page, 'target'); await expect(input(page)).toHaveValue('');
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.typingEvents)).toEqual([
+  ['self', 'source', true], ['self', 'source', false]
+ ]);
+ await input(page).fill('Пишу во втором чате');
+ await input(page).press('Enter');
+ await expect(input(page)).toHaveValue('');
+ expect(await page.evaluate(() => window.__messageOperations.typingEvents)).toEqual([
+  ['self', 'source', true], ['self', 'source', false], ['self', 'target', true], ['self', 'target', false]
+ ]);
+});
+
+test('switching accounts does not emit a typing stop as the next user or leak the old timer', async ({ page }) => {
+ await open(page); await page.clock.install();
+ await input(page).fill('Черновик первого пользователя');
+ await page.evaluate(() => window.__messageOperations.setUser({ id: 'another', name: 'Другой' }));
+ await expect(input(page)).toHaveValue('');
+ await page.clock.fastForward(3100);
+ expect(await page.evaluate(() => window.__messageOperations.typingEvents)).toEqual([['self', 'source', true]]);
+ await input(page).fill('От другого пользователя'); await page.clock.fastForward(3100);
+ expect(await page.evaluate(() => window.__messageOperations.typingEvents)).toEqual([
+  ['self', 'source', true], ['another', 'source', true], ['another', 'source', false]
+ ]);
+});
