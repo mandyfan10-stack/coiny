@@ -150,3 +150,12 @@ test('release uploads only intact, version-matched installer/checksum pairs', on
   await unlink(join(downloads, apk + '.sha256'));
   assert.notEqual(invoke('no').status, 0);
 });
+
+test('installer publication waits for the served entry, not simply the gh-pages push', () => {
+  const deploy = workflow.match(/\n  deploy:\n([\s\S]*?)(?=\n  \w+:|$)/)?.[1] ?? '';
+  assert.match(deploy, /permissions:\s*\n\s*contents: write\s*\n\s*pages: read/);
+  assert.ok(deploy.indexOf('run: node scripts/deploy-pages.mjs') >= 0);
+  assert.ok(deploy.indexOf('node scripts/verify-pages-live.mjs') > deploy.indexOf('run: node scripts/deploy-pages.mjs'));
+  assert.match(deploy, /gh api "repos\/\$GITHUB_REPOSITORY\/pages" --jq \.html_url/);
+  assert.doesNotMatch(deploy.split('name: Confirm the staged entry page is live')[1], /continue-on-error|\|\| true/);
+});

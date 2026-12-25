@@ -95,8 +95,18 @@ export function useInviteHandler({
     const handleCustomInvite = (event) => {
       if (event.detail?.invite) void resolveTarget(event.detail.invite, true);
     };
+    const handleHashChange = () => {
+      const target = parseInviteParam();
+      if (!target) return;
+      clearInviteParamFromUrl();
+      void resolveTarget(target, true);
+    };
     window.addEventListener('coiny:open-invite', handleCustomInvite);
-    return () => window.removeEventListener('coiny:open-invite', handleCustomInvite);
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('coiny:open-invite', handleCustomInvite);
+      window.removeEventListener('hashchange', handleHashChange);
+    };
   }, [resolveTarget]);
 
   const dismiss = useCallback(() => {

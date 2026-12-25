@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  chatScrollKey,
   classifyMessageListUpdate,
   createBottomScrollSnapshot,
   createScrollSnapshot,
@@ -60,6 +61,7 @@ export default function useChatScroll({
   const shouldAutoScrollRef = useRef(true);
   const isInitialChatLoadRef = useRef(true);
   const currentChatIdRef = useRef(activeChatId);
+  const currentOwnerRef = useRef(currentUserId);
   const userScrolledManuallyRef = useRef(false);
   const isScrollingToBottomRef = useRef(false);
   const scrollTimeoutRef = useRef(null);
@@ -76,13 +78,15 @@ export default function useChatScroll({
   const lastScrollTopRef = useRef(0);
 
   const getSavedPosition = useCallback(chatId => (
-    chatScrollPositionsRef.current.get(chatId) || readSavedChatScroll(chatId, browserStorage())
-  ), []);
+    chatScrollPositionsRef.current.get(chatScrollKey(currentUserId, chatId)) || readSavedChatScroll(currentUserId, chatId, browserStorage())
+  ), [currentUserId]);
 
   const rememberPosition = useCallback((chatId, data) => {
-    chatScrollPositionsRef.current.set(chatId, data);
-    writeSavedChatScroll(chatId, data, browserStorage());
-  }, []);
+    const key = chatScrollKey(currentUserId, chatId);
+    if (!key) return;
+    chatScrollPositionsRef.current.set(key, data);
+    writeSavedChatScroll(currentUserId, chatId, data, browserStorage());
+  }, [currentUserId]);
 
   const clearScrollTimeout = () => {
     if (scrollTimeoutRef.current) {
@@ -217,7 +221,9 @@ export default function useChatScroll({
 
   // Initial placement on chat open: saved reading anchor, unread divider, or bottom.
   useLayoutEffect(() => {
-    if (currentChatIdRef.current !== activeChatId) {
+    if (currentChatIdRef.current !== activeChatId || currentOwnerRef.current !== currentUserId) {
+      if (currentOwnerRef.current !== currentUserId) chatScrollPositionsRef.current.clear();
+      currentOwnerRef.current = currentUserId;
       currentChatIdRef.current = activeChatId;
       paginationRequestRef.current = null;
       historyRestoreRequestRef.current = null;

@@ -110,8 +110,19 @@ export function clearInviteParamFromUrl() {
       hasChanges = true;
     }
 
-    if (url.hash && (url.hash.includes('invite=') || url.hash.includes('start=') || url.hash.startsWith('#/invite/') || url.hash.startsWith('#invite/'))) {
-      url.hash = '';
+    const hash = url.hash.slice(1);
+    const queryAt = hash.indexOf('?');
+    const hashPath = queryAt < 0 ? hash : hash.slice(0, queryAt);
+    const inviteRoute = /^\/?(?:invite|start)\/[^/?#]+/i.test(hashPath);
+    const hashQuery = new URLSearchParams(
+      queryAt >= 0 ? hash.slice(queryAt + 1) : inviteRoute ? '' : hash.replace(/^\//, '')
+    );
+    if (inviteRoute || hashQuery.has('invite') || hashQuery.has('start')) {
+      hashQuery.delete('invite');
+      hashQuery.delete('start');
+      const rest = hashQuery.toString();
+      const path = queryAt >= 0 && !inviteRoute ? hashPath : '';
+      url.hash = path + (rest ? (queryAt >= 0 ? '?' : '') + rest : '');
       hasChanges = true;
     }
 

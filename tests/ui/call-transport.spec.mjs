@@ -749,3 +749,50 @@ test('minimized calls keep both negotiated peers and live microphone tracks thro
   await page.getByRole('button',{name:'Завершить звонок',exact:true}).press('Enter');
   await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
 });
+
+// A browser may cancel a finger gesture (app switch, OS gesture, etc.) without
+// a touchend. Synthetic touch event data also runs on desktop WebKit where
+// Playwright has no native multi-touch dispatch.
+async function touchOn(locator, type, x, y) {
+  return locator.evaluate((el, [type, x, y]) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    const touch = { identifier: 1, clientX: x, clientY: y, target: el };
+    Object.defineProperties(event, {
+      touches: { value: ['touchend', 'touchcancel'].includes(type) ? [] : [touch] },
+      changedTouches: { value: [touch] }
+    });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, [type, x, y]);
+}
+
+for (const interruption of ['touchcancel', 'remote hangup']) {
+  test(`an interrupted minimized-call drag releases chat scrolling after ${interruption}`, async ({page}) => {
+    await open(page, '?overlay=A');
+    await page.getByRole('button', {name:'Start A', exact:true}).click();
+    await expect(page.getByTestId('status-B')).toHaveText('incoming');
+    await page.getByRole('button', {name:'Свернуть', exact:true}).click();
+    const bubble = page.getByRole('button', {name:/^Развернуть звонок/});
+    const box = await bubble.boundingBox();
+    await touchOn(bubble, 'touchstart', box.x + 12, box.y + 12);
+    expect(await touchOn(bubble, 'touchmove', box.x - 25, box.y - 35)).toBe(true);
+    await expect.poll(async () => (await bubble.boundingBox()).x).toBeLessThan(box.x - 10);
+    if (interruption === 'touchcancel') {
+      await touchOn(bubble, 'touchcancel', box.x - 25, box.y - 35);
+    } else {
+      await page.getByRole('button', {name:'Reject B', exact:true}).evaluate(button => button.click());
+      await expect(bubble).toHaveCount(0);
+    }
+    const underlying = page.getByTestId('status-A');
+    await touchOn(underlying, 'touchstart', 10, 100);
+    expect(await touchOn(underlying, 'touchmove', 10, 40)).toBe(false);
+    await touchOn(underlying, 'touchend', 10, 40);
+    if (interruption === 'touchcancel') {
+      // The cancelled gesture cannot move the bubble during another swipe.
+      expect((await bubble.boundingBox()).x).toBeCloseTo(box.x - 37, 0);
+      await bubble.press('Enter');
+      await page.getByRole('button', {name:'Завершить звонок', exact:true}).click();
+      await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+    }
+  });
+}

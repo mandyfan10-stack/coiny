@@ -24,7 +24,7 @@
 Для отдельной репетиции упаковки в Linux (Node.js, Bash, Git и `sha256sum`; без установки npm-зависимостей и без доступа к сети):
 
 ```bash
-node --test tests/releaseWorkflowContracts.test.mjs tests/pagesAssetRetention.test.mjs
+node --test tests/releaseWorkflowContracts.test.mjs tests/pagesAssetRetention.test.mjs tests/pagesPublication.test.mjs
 ```
 
 Команда прогоняет шаги упаковки на искусственных файлах, подменяет публикацию в GitHub локальной заглушкой, а для Pages использует временный локальный Git-репозиторий. Windows-установщик должен совпадать с именем продукта и версией тега: файл от прошлой сборки не подойдёт. Это не сборка подписанных установщиков и не замена аудиту или live-тестам ниже.
@@ -53,7 +53,7 @@ node --test tests/releaseWorkflowContracts.test.mjs tests/pagesAssetRetention.te
    git push origin v1.20.44
    ```
 
-Тег запускает `.github/workflows/release.yml`. Workflow повторно проверяет версию, запускает линтер и тесты, собирает сайт, подписанный APK и Windows-установщик. GitHub Pages обновляется только после успешной сборки и проверок всех трёх платформ. Если одна из нативных сборок не прошла, сайт остаётся на прежней версии. GitHub Release создаётся после успешной выкладки Pages.
+Тег запускает `.github/workflows/release.yml`. Workflow повторно проверяет версию, запускает линтер и тесты, собирает сайт, подписанный APK и Windows-установщик. GitHub Pages обновляется только после успешной сборки и проверок всех трёх платформ. Если одна из нативных сборок не прошла, сайт остаётся на прежней версии. После push в `gh-pages` workflow ждёт до 20 минут, пока публичная стартовая страница не совпадёт с подготовленным `dist-pages/index.html` по байтам. Старый HTML с HTTP 200 не засчитывается. Если проверка не прошла, GitHub Release не публикуется: проверьте отдельный запуск Pages и доступность сайта, прежде чем повторять выпуск.
 
 ### Проверка скачанного установщика
 

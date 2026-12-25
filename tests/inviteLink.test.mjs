@@ -248,3 +248,23 @@ test('restoring the hosted invite API preserves the hardened membership trigger'
   assert.match(restore, /revoke all on public\.chat_invites from anon, authenticated/);
   assert.doesNotMatch(restore, /create or replace function public\.normalize_chat_member_insert|drop trigger|drop table|truncate/i);
 });
+
+test('cleanup consumes all supported invite/start fragments but leaves unrelated navigation state', () => {
+  const original = globalThis.window;
+  try {
+    for (const [hash, expectedHash] of [
+      ['#/start/david', ''], ['#start/david', ''], ['#/START/david', ''],
+      ['#invite=bob&theme=dark', '#theme=dark'],
+      ['#/panel?tab=left&start=bob', '#/panel?tab=left'],
+      ['#notinvite=keep', '#notinvite=keep'],
+    ]) {
+      const location = new URL('https://example.test/coiny/?view=recent' + hash);
+      globalThis.window = { location, history: { state: null, replaceState: (_, __, value) => { location.href = new URL(value, location).href; } } };
+      clearInviteParamFromUrl();
+      assert.equal(location.pathname + location.search + location.hash, '/coiny/?view=recent' + expectedHash, hash);
+    }
+  } finally {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  }
+});

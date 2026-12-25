@@ -6,7 +6,7 @@
  * be unit-tested without a browser.
  */
 
-export const SCROLL_STORAGE_KEY_PREFIX = 'coingram_chat_scroll_';
+export const SCROLL_STORAGE_KEY_PREFIX = 'coingram-chat-scroll:';
 /** Scrolling back within this distance re-attaches the bottom pin. */
 export const AUTO_SCROLL_THRESHOLD_PX = 120;
 /** The "scroll to bottom" button appears beyond this distance. */
@@ -74,24 +74,29 @@ export function shouldShowScrollButton(distanceFromBottom: number): boolean {
   return distanceFromBottom > SCROLL_BUTTON_THRESHOLD_PX;
 }
 
-function storageKey(chatId: string): string {
-  return `${SCROLL_STORAGE_KEY_PREFIX}${chatId}`;
+type MaybeId = string | null | undefined;
+
+export function chatScrollKey(ownerId: MaybeId, chatId: MaybeId): string | null {
+  if (!ownerId || !chatId) return null;
+  return `${SCROLL_STORAGE_KEY_PREFIX}${encodeURIComponent(ownerId)}:${encodeURIComponent(chatId)}`;
 }
 
-export function readSavedChatScroll(chatId: string | null | undefined, storage: ScrollStorage | null | undefined): SavedChatScroll | null {
-  if (!chatId || !storage) return null;
+export function readSavedChatScroll(ownerId: MaybeId, chatId: MaybeId, storage: ScrollStorage | null | undefined): SavedChatScroll | null {
+  const key = chatScrollKey(ownerId, chatId);
+  if (!key || !storage) return null;
   try {
-    const raw = storage.getItem(storageKey(chatId));
+    const raw = storage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
 
-export function writeSavedChatScroll(chatId: string | null | undefined, data: SavedChatScroll, storage: ScrollStorage | null | undefined): void {
-  if (!chatId || !storage) return;
+export function writeSavedChatScroll(ownerId: MaybeId, chatId: MaybeId, data: SavedChatScroll, storage: ScrollStorage | null | undefined): void {
+  const key = chatScrollKey(ownerId, chatId);
+  if (!key || !storage) return;
   try {
-    storage.setItem(storageKey(chatId), JSON.stringify(data));
+    storage.setItem(key, JSON.stringify(data));
   } catch {
     // Quota or private-mode failures only lose the remembered position.
   }

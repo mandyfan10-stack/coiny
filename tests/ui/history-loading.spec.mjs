@@ -237,7 +237,7 @@ test('a refresh failure preserves the reading anchor in a cached history', async
   await expect(page.locator('.message-row')).toHaveCount(100);
   await body.dispatchEvent('wheel', { deltaY: -1000 });
   await body.evaluate(node => { node.scrollTop = 1200; });
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram_chat_scroll_a') || '{}').scrollTop)).toBe(1200);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram-chat-scroll:messenger-self:a') || '{}').scrollTop)).toBe(1200);
   const anchor = await body.evaluate(node => {
     const top = node.getBoundingClientRect().top;
     const row = [...node.querySelectorAll('.message-row')].find(row => row.getBoundingClientRect().bottom > top);
@@ -310,7 +310,7 @@ test('a focused chat marks an incoming row only after it enters the viewport', a
   await body.dispatchEvent('wheel', { deltaY: -1200 });
   await body.evaluate(node => { node.scrollTop = 500; });
   await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(500);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram_chat_scroll_a') || '{}').scrollTop)).toBe(500);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram-chat-scroll:messenger-self:a') || '{}').scrollTop)).toBe(500);
   expect(await page.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')).toBe(true);
 
   const visibleId = await body.evaluate(node => {
@@ -472,4 +472,77 @@ test('older page ignores in-flight confirmations for unloaded rows and keeps its
   expect(await page.evaluate(() => window.historyRead)).toBe(1);
   await expect(page.locator('[data-message-id="survivor"]')).toBeAttached();
   expect((await state(page)).pagination.a.hasMore).toBe(false);
+});
+
+test('reopening at an actual reading anchor skips an entirely deleted archive page', async ({ page }) => {
+  const latest = Array.from({ length: 100 }, (_, i) => message('new-' + i, 'Новые ' + i, i + 30));
+  const archive = Array.from({ length: 30 }, (_, i) => message('old-' + i, 'Архив ' + i, i));
+  const early = Array.from({ length: 15 }, (_, i) => message('early-' + i, 'Ранние ' + i, i - 15));
+  await openChat(page);
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', [...early, ...latest.slice(0, 60)]);
+  const body = page.locator('.chat-body');
+  const anchor = body.locator('[data-message-id="early-6"]');
+  await body.dispatchEvent('wheel', { deltaY: -1200 });
+  await anchor.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  const offset = () => anchor.evaluate(node => node.getBoundingClientRect().top - node.closest('.chat-body').getBoundingClientRect().top);
+  await expect.poll(async () => Math.abs(await offset())).toBeLessThanOrEqual(2);
+  const savedOffset = await offset();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  // Simulate an evicted offline cache; only the real persisted reading position survives.
+  await expect.poll(() => page.evaluate(async () => (await window.__messengerTest.cache.read()).some(row => row.id === 'early-6'))).toBe(true);
+  await page.evaluate(async () => (await import('/src/utils/indexedDbHelper.js')).clearOfflineDatabase());
+  // A new document must restore from the user's saved scroll, not a held DOM or memory cache.
+  await page.reload();
+  await page.evaluate(() => window.__messengerTest.select('a'));
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', latest);
+  const pendingCursor = () => page.evaluate(() => window.__messengerTest.requests.find(r => !r.done && r.kind === 'network')?.cursor?.id);
+  await expect.poll(pendingCursor).toBe('new-0');
+  await page.evaluate(rows => rows.forEach((row, i) => window.__messengerTest.confirmDelete(i % 2 ? undefined : 'a', row.id)), archive);
+  await complete(page, 'network', 'a', archive);
+  await expect.poll(pendingCursor).toBe('old-0');
+  await complete(page, 'network', 'a', early);
+  await expect(anchor).toBeInViewport();
+  // WebKit can round row offsetTop/scrollTop during restoration; compare the actual row in CSS pixels.
+  await expect.poll(async () => Math.abs((await offset()) - savedOffset)).toBeLessThanOrEqual(2);
+  await expect(body.locator('[data-message-id^="old-"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => {
+    const rows = await window.__messengerTest.cache.read();
+    return { hasAnchor: rows.some(row => row.id === 'early-6'), restoredDeleted: rows.some(row => row.id.startsWith('old-')) };
+  })).toEqual({ hasAnchor: true, restoredDeleted: false });
+});
+
+test('two accounts in the same browser have independent reading positions in a shared chat', async ({ page, context }) => {
+  const messages = Array.from({ length: 70 }, (_, i) => message('shared-' + i, 'Общие ' + i, i));
+  await openChat(page);
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', messages);
+  const body = page.locator('.chat-body');
+  const anchor = body.locator('[data-message-id="shared-8"]');
+  await body.dispatchEvent('wheel', { deltaY: -1000 });
+  await anchor.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  await expect(anchor).toBeInViewport();
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+
+  // The tabs have independent sessions, but share the same origin localStorage.
+  const second = await context.newPage();
+  await second.goto(fixture);
+  await second.evaluate(() => {
+    window.__messengerTest.user({ id: 'another-reader', name: 'Другой читатель' });
+    window.__messengerTest.select('a');
+  });
+  await complete(second, 'cache', 'a', []);
+  await complete(second, 'network', 'a', messages);
+  await expect(second.locator('[data-message-id="shared-69"]')).toBeInViewport();
+  await expect(second.locator('[data-message-id="shared-8"]')).not.toBeInViewport();
+  await second.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await second.close();
+
+  await page.reload();
+  await page.evaluate(() => window.__messengerTest.select('a'));
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', messages);
+  await expect(anchor).toBeInViewport();
+  await expect(page.locator('[data-message-id="shared-69"]')).not.toBeInViewport();
 });

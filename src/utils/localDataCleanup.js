@@ -2,7 +2,8 @@ import { clearOfflineDatabase } from './indexedDbHelper.js';
 import { revokeAllManagedObjectUrls } from './objectUrlRegistry.js';
 import { webPushService } from '../services/webPushService.ts';
 
-const APP_STORAGE_PREFIXES = ['coingram-', 'tg-'];
+// Old unowned reading positions cannot be attributed to an account; discard on logout.
+const APP_STORAGE_PREFIXES = ['coingram-', 'tg-', 'coingram_chat_scroll_'];
 let activeCleanup = null;
 
 function removeAppStorage(storage) {

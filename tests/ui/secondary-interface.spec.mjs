@@ -142,7 +142,7 @@ test('image viewing retains Escape, focus and the chat reading position',async({
   // Resize/focus may dispatch scroll after the DOM already reports its new top.
   // Start the viewer scenario only after the reading anchor has been captured.
   await expect.poll(()=>page.locator('.chat-body').evaluate(node=>{
-   const saved=JSON.parse(localStorage.getItem('coingram_chat_scroll_design')||'{}');
+   const saved=JSON.parse(localStorage.getItem('coingram-chat-scroll:preview-self:design')||'{}');
    const anchor=[...node.querySelectorAll('[data-message-id]')].find(row=>row.dataset.messageId===saved.topMessageId);
    if(typeof saved.scrollTop!=='number'||!anchor)return Infinity;
    const offset=anchor.getBoundingClientRect().top-node.getBoundingClientRect().top;
@@ -182,7 +182,7 @@ test('image viewing preserves its reading anchor when earlier messages grow behi
  const anchor=await readingAnchor(page);
  expect(anchor.id).toBe('photo');
  await expect.poll(()=>page.locator('.chat-body').evaluate(node=>{
-  const saved=JSON.parse(localStorage.getItem('coingram_chat_scroll_design')||'{}');
+  const saved=JSON.parse(localStorage.getItem('coingram-chat-scroll:preview-self:design')||'{}');
   return typeof saved.scrollTop==='number'?Math.abs(saved.scrollTop-node.scrollTop):Infinity;
  })).toBeLessThanOrEqual(1);
  const before=await page.locator('.chat-body').evaluate(node=>({top:node.scrollTop,height:node.scrollHeight}));

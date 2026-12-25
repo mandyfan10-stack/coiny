@@ -177,7 +177,7 @@ test('updates and reactions preserve the message being read', async ({ page }) =
   await page.locator('.chat-body').dispatchEvent('wheel', { deltaY: -1000 });
   await target.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await expect.poll(() => page.evaluate(() => {
-    const saved = JSON.parse(localStorage.getItem('coingram_chat_scroll_a') || '{}');
+    const saved = JSON.parse(localStorage.getItem('coingram-chat-scroll:messenger-self:a') || '{}');
     return Math.abs((saved.scrollTop ?? -10000) - document.querySelector('.chat-body').scrollTop);
   })).toBeLessThan(2);
   await expect.poll(async () => Math.abs((await target.boundingBox()).y - (await page.locator('.chat-body').boundingBox()).y)).toBeLessThanOrEqual(2);

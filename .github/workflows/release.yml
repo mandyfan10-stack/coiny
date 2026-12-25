@@ -374,8 +374,11 @@ jobs:
       - production-web
       - android
       - windows
+    permissions:
+      contents: write
+      pages: read
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -404,6 +407,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/deploy-pages.mjs
+
+      - name: Confirm the staged entry page is live
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          site="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url)"
+          env -u GH_TOKEN node scripts/verify-pages-live.mjs "$site"
 
   publish:
     name: Publish GitHub Release

@@ -24,7 +24,7 @@ async function readHistory(page, top) {
   await expect.poll(async () => Math.abs((await position(page)).top - top)).toBeLessThan(2);
   // Wait until the component has captured the anchor through its scroll handler.
   await expect.poll(() => page.evaluate(expectedTop => {
-    const saved = JSON.parse(localStorage.getItem(`coingram_chat_scroll_${document.querySelector('.chat-header-name').textContent.at(-1)}`) || '{}');
+    const saved = JSON.parse(localStorage.getItem(`coingram-chat-scroll:scroll-self:${document.querySelector('.chat-header-name').textContent.at(-1)}`) || '{}');
     return typeof saved.scrollTop === 'number' ? Math.abs(saved.scrollTop - expectedTop) : Infinity;
   }, top)).toBeLessThan(2);
   return position(page);
@@ -112,7 +112,7 @@ test('an unavailable history page retains the saved anchor for the next visit', 
   await page.evaluate(() => window.__scrollTest.failNext('a'));
   await page.waitForTimeout(100);
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.coingram_chat_scroll_a).topMessageId)).toBe(saved.anchor);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram-chat-scroll:scroll-self:a')).topMessageId)).toBe(saved.anchor);
   await pending(page, 'a');
   await select(page, 'b');
   await select(page, 'a');
@@ -147,7 +147,7 @@ test('a late restore page cannot move another chat or erase the saved anchor', a
   await page.evaluate(() => window.__scrollTest.resolveNext('a'));
   await expectAnchor(page, savedB);
   await page.waitForTimeout(100);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.coingram_chat_scroll_a).topMessageId)).toBe(savedA.anchor);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('coingram-chat-scroll:scroll-self:a')).topMessageId)).toBe(savedA.anchor);
   await pending(page, 'a');
 });
 
@@ -229,7 +229,7 @@ test('a small first upward scroll does not reattach the bottom pin', async ({ pa
   const nextTop = before.top - 400;
   await page.locator('.chat-body').evaluate((body, top) => { body.scrollTop = top; }, nextTop);
   await page.waitForFunction(top => {
-    const saved = JSON.parse(localStorage.getItem('coingram_chat_scroll_a') || '{}');
+    const saved = JSON.parse(localStorage.getItem('coingram-chat-scroll:scroll-self:a') || '{}');
     return Math.abs(saved.scrollTop - top) < 2;
   }, nextTop);
   const saved = await position(page);

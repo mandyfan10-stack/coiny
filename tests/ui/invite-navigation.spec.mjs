@@ -98,3 +98,48 @@ test('a delayed invite cannot navigate or clear the pending link of another acco
   await expect(page.getByTestId('active-chat')).toHaveText('chat-other-pasha_gug');
   expect(await page.evaluate(() => window.__invite.history.includes('chat-viewer-pasha_gug'))).toBe(false);
 });
+
+test('following a fragment invite in the already-open tab opens the chat without reloading', async ({ page }) => {
+  await ready(page, '?theme=dark');
+  await expect(page.getByTestId('loaded')).not.toHaveText('0');
+  await page.evaluate(() => { window.__invite.sameDocument = true; });
+  await page.goto(page.url() + '#/start/pasha_gug');
+  await expect(page.getByTestId('active-chat')).toHaveText('chat-viewer-pasha_gug');
+  expect(await page.evaluate(() => window.__invite.sameDocument)).toBe(true);
+  await expect(page).toHaveURL(/\?theme=dark$/);
+  expect(await page.evaluate(() => window.__invite.pending())).toBeNull();
+
+  // A second visit, even to the same invite, is an explicit navigation.
+  await page.evaluate(() => window.__invite.chat.setActiveChatId(null));
+  await page.goto(page.url() + '#invite=pasha_gug');
+  await expect(page.getByTestId('active-chat')).toHaveText('chat-viewer-pasha_gug');
+});
+
+test('a consumed start route is removed before reloading or dismissing a failed invite', async ({ page }) => {
+  await ready(page, '?theme=dark#/start/pasha_gug');
+  await expect(page.getByTestId('active-chat')).toHaveText('chat-viewer-pasha_gug');
+  await expect(page).toHaveURL(/\?theme=dark$/);
+
+  await page.evaluate(() => { window.__invite.rpcError = 'P0002'; });
+  await page.goto(page.url() + '#/start/missing-user');
+  await expect(page.getByRole('alert')).toContainText('не найден');
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await page.reload();
+  await expect(page.getByTestId('loaded')).not.toHaveText('0');
+  await expect(page.getByTestId('active-chat')).toHaveText('none');
+  expect(await page.evaluate(() => window.__invite.requests.length)).toBe(0);
+});
+
+test('the full messenger follows fragment invites from an open conversation', async ({ page }) => {
+  // Use only local demo identities and block all external HTTP requests.
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.goto('/?mock=1');
+  await page.getByRole('button', { name: /Быстрый вход в демо-режим/ }).click();
+  await page.locator('[data-chat-id="mock-coiny-community"]').click();
+  await expect(page.locator('.chat-header-title')).toContainText('Coiny Community');
+  await page.goto(page.url() + '#/start/echo_bot');
+  await expect(page.locator('.chat-header-title')).toContainText('Echo Bot');
+  await expect(page).toHaveURL(/\?mock=1$/);
+  await page.goto(page.url() + '#invite=coiny_news');
+  await expect(page.locator('.chat-header-title')).toContainText('Coiny News');
+});

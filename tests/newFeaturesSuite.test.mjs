@@ -55,12 +55,12 @@ test('MessageBubble integrates swipeOffset transform and reply indicator', () =>
 test('scroll positions are kept per chat and the unread divider marks the first unread message', () => {
   const store = new Map();
   const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-  writeSavedChatScroll('chat-a', createBottomScrollSnapshot(900, 1), storage);
-  writeSavedChatScroll('chat-b', { ...createBottomScrollSnapshot(300, 2), isAtBottom: false, topMessageId: 'm4' }, storage);
+  writeSavedChatScroll('owner', 'chat-a', createBottomScrollSnapshot(900, 1), storage);
+  writeSavedChatScroll('owner', 'chat-b', { ...createBottomScrollSnapshot(300, 2), isAtBottom: false, topMessageId: 'm4' }, storage);
 
-  assert.deepEqual([...store.keys()], [`${SCROLL_STORAGE_KEY_PREFIX}chat-a`, `${SCROLL_STORAGE_KEY_PREFIX}chat-b`]);
-  assert.equal(readSavedChatScroll('chat-a', storage).isAtBottom, true);
-  assert.equal(readSavedChatScroll('chat-b', storage).topMessageId, 'm4');
+  assert.deepEqual([...store.keys()], [`${SCROLL_STORAGE_KEY_PREFIX}owner:chat-a`, `${SCROLL_STORAGE_KEY_PREFIX}owner:chat-b`]);
+  assert.equal(readSavedChatScroll('owner', 'chat-a', storage).isAtBottom, true);
+  assert.equal(readSavedChatScroll('owner', 'chat-b', storage).topMessageId, 'm4');
 
   const messages = [{ id: '1', senderId: 'me' }, { id: '2', senderId: 'peer', read: true }, { id: '3', senderId: 'peer' }];
   assert.equal(getFirstUnreadIndex(messages, undefined, 'me'), 2);

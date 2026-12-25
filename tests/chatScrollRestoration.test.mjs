@@ -59,22 +59,35 @@ test('distance from bottom is raw for thresholds and clamped under rubber-band o
 test('saved positions round-trip through storage under the per-chat key', () => {
   const storage = memoryStorage();
   const snapshot = createBottomScrollSnapshot(4200, 1);
-  writeSavedChatScroll('chat-abc', snapshot, storage);
+  writeSavedChatScroll('owner', 'chat-abc', snapshot, storage);
 
-  assert.ok(storage.map.has(`${SCROLL_STORAGE_KEY_PREFIX}chat-abc`));
-  assert.deepEqual(readSavedChatScroll('chat-abc', storage), snapshot);
-  assert.equal(readSavedChatScroll('chat-other', storage), null);
+  assert.ok(storage.map.has(`${SCROLL_STORAGE_KEY_PREFIX}owner:chat-abc`));
+  assert.deepEqual(readSavedChatScroll('owner', 'chat-abc', storage), snapshot);
+  assert.equal(readSavedChatScroll('owner', 'chat-other', storage), null);
+});
+
+test('unowned or other-account positions are never adopted or overwritten', () => {
+  const storage = memoryStorage();
+  const a = createBottomScrollSnapshot(99, 1);
+  storage.map.set('coingram_chat_scroll_shared', JSON.stringify(a));
+  assert.equal(readSavedChatScroll('b', 'shared', storage), null);
+  writeSavedChatScroll('a', 'shared', a, storage);
+  assert.equal(readSavedChatScroll('b', 'shared', storage), null);
+  writeSavedChatScroll('b', 'shared', createBottomScrollSnapshot(11, 2), storage);
+  assert.deepEqual(readSavedChatScroll('a', 'shared', storage), a);
+  writeSavedChatScroll(null, 'shared', a, storage);
+  assert.equal(readSavedChatScroll(null, 'shared', storage), null);
 });
 
 test('saved position storage tolerates missing ids, corrupt JSON and quota errors', () => {
   const storage = memoryStorage();
-  storage.map.set(`${SCROLL_STORAGE_KEY_PREFIX}broken`, '{not json');
-  assert.equal(readSavedChatScroll('broken', storage), null);
-  assert.equal(readSavedChatScroll(null, storage), null);
-  assert.equal(readSavedChatScroll('chat', null), null);
+  storage.map.set(`${SCROLL_STORAGE_KEY_PREFIX}owner:broken`, '{not json');
+  assert.equal(readSavedChatScroll('owner', 'broken', storage), null);
+  assert.equal(readSavedChatScroll('owner', null, storage), null);
+  assert.equal(readSavedChatScroll('owner', 'chat', null), null);
 
   const full = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } };
-  assert.doesNotThrow(() => writeSavedChatScroll('chat', createBottomScrollSnapshot(10), full));
+  assert.doesNotThrow(() => writeSavedChatScroll('owner', 'chat', createBottomScrollSnapshot(10), full));
 });
 
 test('scroll-to-bottom snapshot records the bottom so a chat switch restores instantly', () => {
