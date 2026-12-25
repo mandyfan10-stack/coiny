@@ -560,3 +560,40 @@ test('switching accounts does not emit a typing stop as the next user or leak th
   ['self', 'source', true], ['another', 'source', true], ['another', 'source', false]
  ]);
 });
+
+test('a peer keeps seeing sustained typing without a broadcast per keystroke', async ({ page, context }) => {
+ await open(page);
+ const peer = await context.newPage();
+ try {
+  await peer.routeWebSocket(/.*/, () => {});
+  await open(peer);
+  await peer.evaluate(() => {
+   const ops = window.__messageOperations;
+   ops.setUser({ id: 'peer', name: 'Анна' });
+   ops.enableRealtime();
+  });
+  await expect.poll(() => peer.evaluate(() => window.__messageOperations.listenerCount())).toBeGreaterThan(0);
+  // Both tabs share this context's clock.
+  await page.clock.install({ time: new Date('2026-01-01T10:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T10:01:00Z'));
+  let delivered = 0;
+  const deliver = async () => {
+   const events = await page.evaluate(from => window.__messageOperations.typingEvents.slice(from), delivered);
+   delivered += events.length;
+   await peer.evaluate(events => window.__messageOperations.deliverTyping(events), events);
+  };
+  const indicator = peer.locator('.chat-header-status');
+  for (let i = 0; i < 17; i++) {
+   if (i) {
+    await page.clock.fastForward(500);
+    // Inspect the real receiver before giving it the next input event.
+    await expect(indicator, `peer at ${i * 500} ms`).toHaveText('Алексей печатает...', { timeout: 1000 });
+   }
+   await input(page).fill('а'.repeat(i + 1)); await deliver();
+  }
+  expect(delivered).toBeLessThanOrEqual(5); // At most once per 2 s across 8 s.
+  await page.clock.fastForward(3100); await deliver();
+  await expect(indicator).not.toHaveText('Алексей печатает...');
+  expect(await page.evaluate(() => window.__messageOperations.typingEvents.at(-1))).toEqual(['self', 'source', false]);
+ } finally { await peer.close(); }
+});

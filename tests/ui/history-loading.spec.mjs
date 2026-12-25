@@ -422,3 +422,54 @@ for (const from of ['memory', 'cache', 'a live arrival']) {
     await expect(badge).toHaveText(/👍/);
   });
 }
+
+test('older page ignores in-flight confirmations for unloaded rows and keeps its server cursor', async ({ page }) => {
+  await openChat(page);
+  await complete(page, 'cache', 'a', []);
+  await complete(page, 'network', 'a', Array.from({ length: 100 }, (_, i) => message('new-' + i, 'Новые ' + i, i + 30)));
+  await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+  const body = page.locator('.chat-body');
+  await body.dispatchEvent('wheel', { deltaY: -2000 });
+  await body.evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
+  const old = Array.from({ length: 30 }, (_, i) => message('old-' + i, 'Архив ' + i, i));
+  // These rows have not been loaded yet. The second DELETE has only an ID,
+  // as in a legacy Realtime payload. A different chat's events are unrelated.
+  await page.evaluate(() => {
+    window.__messengerTest.confirmDelete('a', 'old-0');
+    window.__messengerTest.confirmDelete(undefined, 'old-1');
+    window.__messengerTest.confirmDelete('b', 'old-2');
+  });
+  await complete(page, 'network', 'a', old);
+  await expect(page.locator('[data-message-id="old-2"]')).toBeAttached();
+  await expect(page.locator('[data-message-id="old-0"], [data-message-id="old-1"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => {
+    const { cache } = window.__messengerTest;
+    const [indexed, legacy] = await Promise.all([cache.read(), cache.legacy()]);
+    // V2 keeps the full history; the backwards-compatible snapshot only stores the latest 100.
+    return {
+      archived: (indexed || []).filter(row => /^old-[012]$/.test(row.id)).map(row => row.id),
+      legacyHasRecent: (legacy || []).some(row => row.id === 'new-99'),
+      legacyHasRemoved: (legacy || []).some(row => row.id === 'old-0' || row.id === 'old-1'),
+    };
+  })).toEqual({ archived: ['old-2'], legacyHasRecent: true, legacyHasRemoved: false });
+  expect((await state(page)).pagination.a).toMatchObject({ hasMore: true, cursor: { id: 'old-0' } });
+
+  // Even if all 30 entries disappear concurrently, the page made progress.
+  // Restoring a saved scroll position must be able to request the next page.
+  const next = Array.from({ length: 30 }, (_, i) => message('gone-' + i, 'Удалено ' + i, i - 30));
+  const readPage = () => page.evaluate(() => { window.historyRead = window.__messengerTest.older('a'); });
+  await readPage();
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests[3]?.cursor?.id)).toBe('old-0');
+  await page.evaluate(rows => rows.forEach(row => window.__messengerTest.confirmDelete('a', row.id)), next);
+  await complete(page, 'network', 'a', next);
+  expect(await page.evaluate(() => window.historyRead)).toBe(30);
+  await expect.poll(async () => (await state(page)).pagination.a.cursor?.id).toBe('gone-0');
+  await expect(page.locator('[data-message-id^="gone-"]')).toHaveCount(0);
+  await readPage();
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests[4]?.cursor?.id)).toBe('gone-0');
+  await complete(page, 'network', 'a', [message('survivor', 'Самое старое', -31)]);
+  expect(await page.evaluate(() => window.historyRead)).toBe(1);
+  await expect(page.locator('[data-message-id="survivor"]')).toBeAttached();
+  expect((await state(page)).pagination.a.hasMore).toBe(false);
+});

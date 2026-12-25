@@ -548,6 +548,7 @@ export function useChatLoader({
     const pagination = messagePagination[chatId];
     if (!chat || pagination?.loading || pagination?.hasMore === false || !chat.messages?.length) return 0;
 
+    const deleteCursor = deletions.checkpoint();
     setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: true } }));
     try {
       // Pending messages never become history cursors. Keep the server cursor
@@ -567,14 +568,14 @@ export function useChatLoader({
       const cachedOlder = await getCachedMessagesBeforeTimestamp(chatId, oldestCursor, 30, currentUserId);
       if (!isCurrentSession()) return 0;
       const knownIds = new Set(chat.messages.map((message) => message.id));
-      const unseenCached = cachedOlder.filter((message) => !knownIds.has(message.id));
+      const unseenCached = excludeDeleted(cachedOlder, chatId, deleteCursor).filter((message) => !knownIds.has(message.id));
       if (unseenCached.length > 0) {
         markSnapshot(unseenCached, snapshotReactionArrays.current);
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
           if (c.id !== chatId || !isCurrentSession()) return c;
           const currentMessages = Array.isArray(c.messages) ? c.messages : [];
           const known = new Set(currentMessages.map((message) => message.id));
-          const candidates = [...unseenCached.filter((message) => !known.has(message.id)), ...currentMessages].sort(compareMessages);
+          const candidates = [...excludeDeleted(unseenCached, chatId, deleteCursor).filter((message) => !known.has(message.id)), ...currentMessages].sort(compareMessages);
           const finalMessages = preserveMessageRevisions(c.messages || [], candidates);
           return { ...c, messages: finalMessages };
         }));
@@ -614,7 +615,7 @@ export function useChatLoader({
         if (c.id !== chatId || !isCurrentSession()) return c;
         const currentMessages = Array.isArray(c.messages) ? c.messages : [];
         const byId = new Map(currentMessages.map(message => [message.id, message]));
-        for (const incoming of decrypted) {
+        for (const incoming of excludeDeleted(decrypted, chatId, deleteCursor)) {
           const existing = byId.get(incoming.id);
           // Don't resurrect a row removed, or roll back reactions received, while the page was in flight.
           if (!existing && baseline.has(incoming.id)) continue;
@@ -625,9 +626,11 @@ export function useChatLoader({
         saveCachedMessagesBatch(chatId, finalMessages, currentUserId);
         return { ...c, messages: finalMessages };
       }));
+      // The next page starts before the raw server page, even if its first row was deleted.
       setMessagePagination((prev) => ({ ...prev, [chatId]: {
         loading: false, hasMore: older.length === 30, cursor: getMessageCursor(decrypted[0]) || oldestCursor
       } }));
+      // A full, now-deleted page still made progress; saved-position restore must keep paging.
       return decrypted.length;
     } catch (error) {
       if (!isCurrentSession()) return 0;
@@ -635,7 +638,7 @@ export function useChatLoader({
       setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: false } }));
       return 0;
     }
-  }, [currentUser, currentUserId, isCurrentSession, messagePagination, setSessionSharedKeys, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [currentUser, currentUserId, isCurrentSession, deletions, messagePagination, setSessionSharedKeys, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   // Stale-While-Revalidate: Telegram-style instant 0ms history hydration on chat selection
   useEffect(() => {

@@ -30,13 +30,22 @@ const control = { requests: [], acknowledged: 0, failSend: false, failEdit: fals
 window.__messageOperations = control;
 dataService.isLive = () => Boolean(control.realtimeEnabled);
 const channels = new Set();
-supabase.channel = () => {
+supabase.channel = name => {
  const listeners = [];
- const channel = { on: (kind, filter, callback) => { listeners.push({ kind, filter, callback }); return channel; },
+ const channel = { on: (kind, filter, callback) => { listeners.push({ name, kind, filter, callback }); return channel; },
   subscribe: () => channel, unsubscribe: () => channels.delete(listeners) };
  channels.add(listeners); return channel;
 };
 control.emit = (table, event, row) => Promise.all([...channels].flat().filter(listener => listener.kind === 'postgres_changes' && listener.filter.table === table && listener.filter.event === event).map(listener => listener.callback(event === 'DELETE' ? { old: row } : { new: row })));
+control.deliverTyping = events => {
+ for (const [userId, chatId, isTyping] of events) {
+  for (const listener of [...channels].flat()) {
+   if (listener.name === `typing:chat:${chatId}` && listener.kind === 'broadcast' && listener.filter.event === 'typing') {
+    listener.callback({ payload: { userId, chatId, isTyping } });
+   }
+  }
+ }
+};
 control.listenerCount = () => [...channels].flat().filter(listener => listener.filter.table === 'messages').length;
 dataService.sendMessage = async (chatId, senderId, text, replyTo, media, id) => {
  control.requests.push({ kind: 'send', chatId, senderId, text, replyTo, media, id });
@@ -76,7 +85,7 @@ function Harness() {
  const typingChannel = useRef(null); const typingTimeouts = useRef({});
  const activeId = useRef(ui.activeChatId); activeId.current = ui.activeChatId;
  const [realtimeEnabled, setRealtimeEnabled] = useState(false);
- const [, setOnline] = useState(new Set()); const [, setTyping] = useState({});
+ const [, setOnline] = useState(new Set()); const [typingStatuses, setTyping] = useState({});
  control.enableRealtime = sharedKey => {
   keys.current.source = sharedKey; control.realtimeEnabled = true;
   setChats(previous => previous.map(chat => chat.id === 'source' ? { ...chat, type: 'personal' } : chat));
@@ -96,7 +105,7 @@ function Harness() {
  control.removeSaved = () => setChats(previous => previous.filter(chat => chat.id !== 'saved'));
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
   acknowledgeDraft: async (...args) => { await drafts.acknowledgeDraft(...args); control.acknowledged++; },
-  renderAvatar, getChatStatus: () => 'Группа', onlineUsers: new Set(), stories, activeStoryId, setActiveStoryId, typingStatuses: {},
+  renderAvatar, getChatStatus: () => 'Группа', onlineUsers: new Set(), stories, activeStoryId, setActiveStoryId, typingStatuses,
   installedStickers: [], sendTypingStatus: (chatId, typing) => (control.typingEvents ||= []).push([user.id, chatId, typing]), viewStory: noop, isOnline: true, isChatLoading: {},
   historyLoadStatus: {}, messagePagination: {}, loadOlderMessages: noop, isSyncing: {} };
  return <AuthContext.Provider value={{ currentUser: user }}><E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: null }}>

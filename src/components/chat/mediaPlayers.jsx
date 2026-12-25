@@ -89,6 +89,9 @@ function DecryptedSticker({ mediaUrl, chatId }) {
   return <StickerMessage mediaUrl={url} sourceUrl={mediaUrl} />;
 }
 
+// Only voice notes share playback ownership. Calls, videos and metadata probes do not.
+let playingVoiceNote = null;
+
 function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -143,9 +146,23 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
     const audio = audioRef.current;
     if (!audio) return;
 
-    const handlePlay = () => setIsPlaying(true);
-    const handlePause = () => setIsPlaying(false);
+    const releasePlayback = () => {
+      if (playingVoiceNote === audio) playingVoiceNote = null;
+    };
+    const handlePlay = () => {
+      if (audio.paused) return;
+      if (playingVoiceNote && playingVoiceNote !== audio) playingVoiceNote.pause();
+      playingVoiceNote = audio;
+      setIsPlaying(true);
+    };
+    const handlePause = () => {
+      if (!audio.paused) return;
+      releasePlayback();
+      setCurrentTime(audio.currentTime);
+      setIsPlaying(false);
+    };
     const handleEnded = () => {
+      releasePlayback();
       setIsPlaying(false);
       setCurrentTime(0);
       audio.currentTime = 0;
@@ -184,6 +201,8 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      releasePlayback();
+      audio.pause();
     };
   }, [audioUrl]);
 

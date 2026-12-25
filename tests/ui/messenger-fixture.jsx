@@ -69,7 +69,7 @@ function Harness() {
   const loader = useChatLoader({ currentUser, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef,
     setSharedKeysCache: noop, activeChatId, e2eePrivateKey: null, readCachedMessages });
   const ui = useChatUiState(currentUser);
-  Object.assign(controller, { select: setActiveChatId, user: setCurrentUser, load: loader.loadActiveChatMessages, older: loader.loadOlderMessages,
+  Object.assign(controller, { select: setActiveChatId, user: setCurrentUser, load: loader.loadActiveChatMessages, older: loader.loadOlderMessages, confirmDelete: loader.noteConfirmedDelete,
     replaceMessages: (chatId, messages) => setChats(previous => previous.map(chat => chat.id === chatId ? { ...chat, messages } : chat)),
     configureChat: (chatId, changes) => setChats(previous => previous.map(chat => chat.id === chatId ? { ...chat, ...changes } : chat)),
     state: { chats, status: loader.historyLoadStatus, loading: loader.isChatLoading, syncing: loader.isSyncing, pagination: loader.messagePagination } });

@@ -48,6 +48,9 @@ test('Pages staging keeps recent lazy-loaded chunks but does not renew retired c
   });
 
   const artifact = path.join(release, 'dist-pages');
+  // upload-artifact omits hidden files, including public/.nojekyll, from dist.
+  // Recreate only the public Pages marker on staging, not every hidden file.
+  assert.equal(await fs.readFile(path.join(artifact, '.nojekyll'), 'utf8'), '');
   assert.equal(await fs.readFile(path.join(artifact, 'assets', 'previous.js'), 'utf8'), 'retained');
   assert.equal(await fs.readFile(path.join(artifact, 'assets', 'current.js'), 'utf8'), 'current');
   await assert.rejects(fs.access(path.join(artifact, 'assets', 'retired.js')), { code: 'ENOENT' });

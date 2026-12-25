@@ -35,6 +35,9 @@ import {
 
 const QUICK_REACTION_EMOJIS = ['😀', '😂', '😍', '👍', '🔥', '🎉', '👏', '❤️', '🤔', '👀', '✨', '🚀', '💯', '😎'];
 const TYPING_IDLE_MS = 3000;
+// Refresh only on input, at most every two seconds. Even a slow active typist
+// (gaps just under the idle timeout) stays within the receiver's six-second lease.
+const TYPING_REFRESH_MS = 2000;
 
 export default function ChatArea() {
   const {
@@ -371,8 +374,12 @@ export default function ChatArea() {
 
     let visit = typingVisit.current;
     if (!visit) {
-      visit = { userId: currentUser?.id, chatId: activeChat.id, notify: sendTypingStatus, timer: null };
+      visit = { userId: currentUser?.id, chatId: activeChat.id, notify: sendTypingStatus, timer: null, lastAnnouncedAt: -Infinity };
       typingVisit.current = visit;
+    }
+    const now = performance.now();
+    if (now - visit.lastAnnouncedAt >= TYPING_REFRESH_MS) {
+      visit.lastAnnouncedAt = now;
       visit.notify(visit.chatId, true);
     }
     clearTimeout(visit.timer);

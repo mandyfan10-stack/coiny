@@ -63,6 +63,9 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 
 fs.rmSync(stagingDir, { recursive: true, force: true });
 fs.cpSync(distDir, stagingDir, { recursive: true });
+// Release artifacts exclude hidden files. Pages must serve these prebuilt files
+// as-is even when the downloaded dist no longer contains public/.nojekyll.
+fs.writeFileSync(path.join(stagingDir, '.nojekyll'), '');
 const builtAssets = listCurrentAssets(stagingDir, path.join(stagingDir, 'assets')).sort();
 fs.writeFileSync(path.join(stagingDir, assetManifest), JSON.stringify(builtAssets) + '\n');
 
