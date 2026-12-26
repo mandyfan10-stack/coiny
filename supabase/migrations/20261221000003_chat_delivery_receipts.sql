@@ -62,9 +62,12 @@ begin
   )
   select count(*)::integer into inserted_count from inserted;
 
+  -- Only legacy messages carry a mutable read flag. The receipt rows above
+  -- also cover v2 without attempting to modify an append-only envelope.
   update public.messages as msg
   set read = true
   where msg.chat_id = p_chat_id
+    and msg.crypto_version = 1
     and msg.sender_id is distinct from actor
     and (msg.created_at, msg.id) <= (anchor_time, p_last_message_id)
     and msg.read is distinct from true;
