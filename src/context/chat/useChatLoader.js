@@ -654,6 +654,7 @@ export function useChatLoader({
     }
 
     // Always hydrate from IndexedDB to show full cached history (not just preview messages)
+    const deleteCursor = deletions.checkpoint();
     readCachedMessages(activeChatId, currentUserId).then(async (cached) => {
       if (!isMounted || !isCurrentSession()) return;
       if (Array.isArray(cached) && cached.length > 0) {
@@ -670,11 +671,13 @@ export function useChatLoader({
         });
         const snapshot = historySnapshotsRef.current.get(activeChatId);
         markSnapshot(durableCache, snapshotReactionArrays.current);
-        const eligibleCache = snapshot ? durableCache.filter((message) => retainCachedMessage(message, snapshot)) : durableCache;
+        const coveredCache = snapshot ? durableCache.filter((message) => retainCachedMessage(message, snapshot)) : durableCache;
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
           if (c.id !== activeChatId || !isMounted || !isCurrentSession()) return c;
           const currentMsgs = Array.isArray(c.messages) ? c.messages : [];
 
+          // The disk read may predate a confirmed removal, including outside the latest server page.
+          const eligibleCache = excludeDeleted(coveredCache, activeChatId, deleteCursor);
           // Late cache hydration must not overwrite newer bodies, receipts or reactions.
           const currentById = new Map(currentMsgs.map((message) => [message.id, message]));
           const request = loadRequestsRef.current.get(activeChatId);
@@ -716,7 +719,7 @@ export function useChatLoader({
     return () => {
       isMounted = false;
     };
-  }, [activeChatId, currentUserId, isCurrentSession, setChats, chatsRef, readCachedMessages]);
+  }, [activeChatId, currentUserId, isCurrentSession, deletions, setChats, chatsRef, readCachedMessages]);
 
   // Contract: active encrypted chat reloads after the private key becomes available
   useEffect(() => {

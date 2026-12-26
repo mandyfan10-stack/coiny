@@ -9,16 +9,18 @@ import { build } from 'vite';
 
 const directory = await mkdtemp(join(tmpdir(), 'coiny-test-shell-'));
 const types = { '.js':'text/javascript', '.css':'text/css', '.html':'text/html', '.png':'image/png', '.svg':'image/svg+xml', '.json':'application/json' };
-let release = 'A', disconnected = false, corrupt = false;
+let release = 'A', disconnected = false, corrupt = false, unavailable = 0;
 const server = createServer(async (req, res) => {
   if (disconnected) return req.socket.destroy();
   const url = new URL(req.url, 'http://127.0.0.1');
   const rel = url.pathname.substring('/Coiny/'.length) || 'index.html';
   const reply = (code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+  if (unavailable && url.pathname.startsWith('/Coiny/')) return reply(unavailable, 'text/plain', 'Synthetic upstream response');
   if (url.pathname === '/health' || url.search || url.pathname === '/Coiny/private-message' || url.pathname === '/Coiny/media/photo') return reply(200, 'text/plain', 'synthetic-only');
   if (!url.pathname.startsWith('/Coiny/') || rel.split('/').includes('..')) return reply(404, 'text/plain', '');
   try {
     let data = await readFile(join(directory,release,rel));
+    if (rel === 'index.html') res.setHeader('X-Fixture-Live-Document', 'yes');
     if (corrupt && rel.startsWith('coiny-shell-')) data = Buffer.from('not this release');
     reply(200, types[extname(rel)] || 'application/octet-stream', data);
   } catch { reply(404, 'text/plain', 'missing'); }
@@ -58,6 +60,28 @@ try {
   await main.evaluate(() => Promise.all(['private-message','media/photo','?code=synthetic'].map(path => fetch(path))));
   const entries = await main.evaluate(async key => (await (await caches.open(key)).keys()).map(x=>new URL(x.url).pathname), keysA[0]);
   assert.ok(entries.length > 3 && entries.every(path => /^\/Coiny\/(assets\/[\w.-]+\.(?:css|js)|assets\/logo-[\w-]+\.png|coiny-shell-[0-9a-f]{64}\.html)$/.test(path)));
+  // A reachable gateway can return an HTTP error rather than drop the connection.
+  const outage = await tab();
+  for (const [path, status] of [['', 502], ['index.html', 503], ['', 504], ['index.html', 500]]) {
+    unavailable = status;
+    const response = await outage.goto(start+path);
+    assert.equal(response.status(), 200, 'installed Coiny must reopen when upstream returns '+status);
+    await outage.locator('#loginIdentifier').waitFor();
+    assert.equal(await outage.title(), 'Coiny A');
+  }
+  // Neither access refusals nor missing pages may turn into a successful app navigation.
+  for (const status of [401, 403, 404]) {
+    unavailable = status;
+    assert.equal((await outage.goto(start)).status(), status);
+  }
+  unavailable = 503;
+  for (const path of ['?code=synthetic', 'private-message']) {
+    assert.equal((await outage.goto(start+path)).status(), 503);
+  }
+  unavailable = 0;
+  assert.equal((await outage.goto(start)).headers()['x-fixture-live-document'], 'yes', 'prefer recovered live document');
+  await outage.close();
+  console.log('PASS cold launch during 500/502/503/504 serves installed login; refuses to mask other responses and URLs');
   disconnected = true;
   await main.close();
   const reopened = await tab();
@@ -111,6 +135,16 @@ try {
   // Local demo data is synthetic; it uses the app's original account storage, not the SW cache.
   assert.deepEqual(await latest.evaluate(async () => (await (await caches.open((await caches.keys())[0])).keys()).map(r=>new URL(r.url).pathname).filter(path => !path.includes('/assets/') && !path.includes('/coiny-shell-'))), []);
   console.log('PASS offline UI opens the local demo messenger with no private records in shell cache');
+
+  // If the device evicted the fallback, keep the real error response, not a synthetic success.
+  await latest.evaluate(async () => {
+    const cache = await caches.open((await caches.keys())[0]);
+    const document = (await cache.keys()).find(r => new URL(r.url).pathname.includes('/coiny-shell-'));
+    if (!document || !await cache.delete(document)) throw Error('fixture snapshot was not removed');
+  });
+  disconnected = false; unavailable = 503;
+  assert.equal((await latest.goto(start)).status(), 503);
+  console.log('PASS evicted shell preserves original service-unavailable response');
 
 } finally {
   await browser?.close();

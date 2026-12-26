@@ -546,3 +546,38 @@ test('two accounts in the same browser have independent reading positions in a s
   await expect(anchor).toBeInViewport();
   await expect(page.locator('[data-message-id="shared-69"]')).not.toBeInViewport();
 });
+
+for (const network of ['unavailable', 'partial']) {
+  test(`opening a chat never restores deleted rows from a held disk snapshot (network ${network})`, async ({ page }) => {
+    await openChat(page);
+    const archive = [message('deleted-here', 'Удалено из этого чата'),
+      message('deleted-id-only', 'Удалено без идентификатора чата', 1),
+      message('survives', 'История из кеша', 2)];
+    await page.evaluate(rows => window.__messengerTest.cache.seed(rows), archive);
+    // The local read already captured these rows before either DELETE was delivered.
+    const held = await page.evaluate(() => window.__messengerTest.cache.read());
+    await page.evaluate(async () => {
+      const fixture = window.__messengerTest;
+      const { deleteCachedMessage } = await import('/src/utils/indexedDbHelper.js');
+      for (const [chat, id] of [['a', 'deleted-here'], [undefined, 'deleted-id-only'], ['b', 'survives']]) {
+        fixture.confirmDelete(chat, id);
+        await deleteCachedMessage(id, chat, 'messenger-self');
+      }
+    });
+    if (network === 'partial') {
+      // The response covers the latest 100 only, so it cannot exclude the older disk rows.
+      await complete(page, 'network', 'a', Array.from({ length: 100 }, (_, i) => message('recent-' + i, 'Новое ' + i, i + 10)));
+      await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+    } else {
+      await complete(page, 'network', 'a', [], 'Offline');
+      await expect(page.getByRole('alert')).toBeVisible();
+    }
+    await complete(page, 'cache', 'a', held);
+    await expect(page.locator('[data-message-id="survives"]')).toBeAttached();
+    const archived = rows => (rows || []).filter(row => ['deleted-here', 'deleted-id-only', 'survives'].includes(row.id)).map(row => row.id);
+    expect(archived((await state(page)).chats[0].messages)).toEqual(['survives']);
+    await expect(page.locator('[data-message-id="deleted-here"], [data-message-id="deleted-id-only"]')).toHaveCount(0);
+    await expect.poll(async () => archived(await page.evaluate(() => window.__messengerTest.cache.read()))).toEqual(['survives']);
+    expect((await page.evaluate(() => window.__messengerTest.cache.legacy())).some(row => row.id.startsWith('deleted-'))).toBe(false);
+  });
+}

@@ -260,3 +260,72 @@ test('native display stop during pending negotiation clears display and restores
   assert.equal(h.pc.senders[0].track, restored.track);
   assert.equal(restored.track.readyState, 'live');
 });
+
+test('ended camera while the display picker is open leaves the newer request usable', async t => {
+  const h = setup(t, true);
+  const api = h.render();
+  const camera = stream(), display = stream();
+  const opening = api.toggleCallVideo();
+  h.camera[0].resolve(camera);
+  await opening;
+  const staleEnded = camera.track.onended;
+  const sharing = api.toggleCallScreenShare();
+  camera.track.readyState = 'ended';
+  staleEnded();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.options.localVideoStreamRef.current, null);
+  assert.deepEqual(h.signals.map(s => s.payload.targetId), ['B', 'C']);
+  h.display[0].resolve(display);
+  await sharing;
+  staleEnded(); // A second queued callback cannot touch the new source.
+  assert.equal(h.options.screenStreamRef.current, display);
+  for (const pc of Object.values(h.options.pcsRef.current)) assert.equal(pc.senders[0].track, display.track);
+  await api.stopScreenSharing(true);
+  assert.equal(h.camera.length, 1, 'no permission prompt to restore a camera that had already ended');
+});
+
+for (const assignedEarly of [false, true]) test(`camera loss during replacement preserves the sender (track already assigned: ${assignedEarly})`, async t => {
+  const h = setup(t);
+  const api = h.render();
+  const camera = stream(), display = stream();
+  const opening = api.toggleCallVideo();
+  h.camera[0].resolve(camera);
+  await opening;
+  const replacement = defer(), assigned = defer();
+  h.pc.senders[0].replaceTrack = async function(next) {
+    if (assignedEarly) this.track = next;
+    assigned.resolve();
+    await replacement.promise;
+    this.track = next;
+  };
+  const sharing = api.toggleCallScreenShare();
+  h.display[0].resolve(display);
+  await assigned.promise;
+  camera.track.readyState = 'ended';
+  camera.track.onended();
+  replacement.resolve();
+  await sharing;
+  assert.equal(h.options.screenStreamRef.current, display);
+  assert.equal(h.pc.senders[0].track, display.track);
+  assert.equal(h.options.wasCameraActiveRef.current, false);
+});
+
+test('failed display replacement after camera loss retires the dead camera and notifies the other side', async t => {
+  const h = setup(t), api = h.render();
+  const camera = stream(), display = stream();
+  const opening = api.toggleCallVideo();
+  h.camera[0].resolve(camera);
+  await opening;
+  const assigned = defer(), replacement = defer();
+  h.pc.senders[0].replaceTrack = async () => { assigned.resolve(); await replacement.promise; };
+  const sharing = api.toggleCallScreenShare();
+  h.display[0].resolve(display);
+  await assigned.promise;
+  camera.track.readyState = 'ended';
+  camera.track.onended();
+  replacement.reject(new Error('Unplug during source switch'));
+  await sharing;
+  assert.equal(h.options.localVideoStreamRef.current, null);
+  assert.equal(h.pc.senders.length, 0);
+  assert.deepEqual(h.signals.map(s => s.payload.type), ['video-stopped']);
+});

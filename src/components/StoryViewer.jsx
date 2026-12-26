@@ -437,6 +437,7 @@ export default function StoryViewer() {
                 handleClose();
               }}
               onPointerDown={(e) => e.stopPropagation()}
+              data-story-close
               aria-label="Закрыть"
             >
               <X size={20} />

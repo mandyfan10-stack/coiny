@@ -54,11 +54,22 @@ if (shell) {
     if (req.mode === 'navigate') {
       // Only the plain start page. Query-bearing callbacks and subroutes stay on the network.
       if (req.url !== scope && req.url !== urlOf('index.html')) return;
-      event.respondWith(fetch(req).catch(async err => {
-        const response = await caches.match(snapshot, { cacheName });
-        if (response) return response;
-        throw err;
-      }));
+      event.respondWith((async () => {
+        let response;
+        try {
+          response = await fetch(req);
+        } catch (err) {
+          const cached = await caches.match(snapshot, { cacheName });
+          if (cached) return cached;
+          throw err;
+        }
+        // A temporary hosting outage can still return a valid HTTP response.
+        // Never replace a redirect, access denial, removed page or successful release.
+        if (!response.redirected && [500, 502, 503, 504].includes(response.status)) {
+          return await caches.match(snapshot, { cacheName }).catch(() => undefined) || response;
+        }
+        return response;
+      })());
     } else if (assets.has(req.url)) {
       // No runtime writes; only immutable files installed by this exact worker.
       event.respondWith(caches.match(req.url, { cacheName }).catch(() => undefined).then(response => response || fetch(req)));

@@ -48,6 +48,8 @@
 Run `node tests/pwa/offline.mjs` with Playwright Chromium installed (or set `CHROMIUM` to an executable).
 The runner builds two synthetic releases, serves both under a loopback `/Coiny/` path, closes the tab,
 cuts the actual server connection, clears/disables the HTTP cache and checks that a new tab renders Coiny.
-It also tests a partial release, worker upgrade with an existing tab, old-cache cleanup and exclusion of
-private API, media and query-bearing callback URLs. This is a shell regression test, not a promise that
+It also tests opening the installed start page when the host returns a temporary 500/502/503/504,
+return to the live document after recovery, and a missing cached document. 401/403/404 and non-start URLs
+are not masked. Coverage includes a partial release, worker upgrade with an existing tab, old-cache cleanup
+and exclusion of private API, media and query-bearing callback URLs. This is a shell regression test, not a promise that
 hosted sign-in or message delivery works without a network. Neither credentials nor a deployment are needed.

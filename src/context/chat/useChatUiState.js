@@ -100,6 +100,14 @@ export function useChatUiState(currentUser) {
         return true;
       }
 
+      // StoryViewer remains mounted during its exit; only consume Back for the open viewer.
+      const storyClose = document.querySelector('.story-viewer-overlay.open [data-story-close]');
+      if (storyClose instanceof HTMLElement) {
+        triggerHaptic(10);
+        storyClose.click();
+        return true;
+      }
+
       // 2. Close settings modal
       if (isSettingsOpen) {
         triggerHaptic(10);

@@ -379,3 +379,60 @@ test('new-chat group: rejecting an abandoned lookup cannot hide newer members', 
   await expect(result).toBeVisible();
   await expect(modal.getByRole('alert')).toHaveCount(0);
 });
+
+test('Android Back dismisses a story from the chat list without exiting Coiny', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page, '?list');
+  const opener = page.getByRole('button', { name: 'История Анна' });
+  await opener.press('Enter');
+  const viewer = page.getByRole('dialog', { name: 'Просмотр истории' });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole('button', { name: 'Пауза' }).click();
+  expect(await back(page)).toBe(true);
+  await expect(viewer).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  // The closing viewer stays mounted for an animation but cannot swallow another Back.
+  expect(await back(page)).toBe(false);
+});
+
+test('Android Back dismisses a story before navigating away from an open chat on a wide screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await ready(page);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  const opener = page.getByRole('button', { name: 'История Анна' });
+  await opener.press('Enter');
+  const viewer = page.getByRole('dialog', { name: 'Просмотр истории' });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole('button', { name: 'Пауза' }).click();
+  expect(await back(page)).toBe(true);
+  await expect(viewer).toHaveCount(0);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  expect(await back(page)).toBe(true);
+  await expect(page.locator('.app-container')).not.toHaveClass(/active-chat-selected/);
+});
+
+test('a story published in the local demo closes with Android Back at the app root', async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.addInitScript(() => {
+    if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('No test camera', 'NotFoundError'); };
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?mock=1');
+  await page.getByRole('button', { name: /Быстрый вход в демо-режим/ }).click();
+  const ownStory = page.getByRole('button', { name: 'Моя история', exact: true });
+  await ownStory.click();
+  const studio = page.locator('.story-studio-overlay.open');
+  await studio.locator('input[type=file]').setInputFiles('public/logo192.png');
+  await studio.locator('input.story-caption-input').fill('Локальная история');
+  await studio.getByTitle('Опубликовать историю').click();
+  await expect(studio).toHaveCount(0);
+  await ownStory.click();
+  await page.getByRole('button', { name: 'Посмотреть', exact: true }).click();
+  const viewer = page.getByRole('dialog', { name: 'Просмотр истории' });
+  await expect(viewer).toContainText('Локальная история');
+  await expect(viewer.getByRole('img', { name: 'Локальная история' })).toHaveJSProperty('naturalWidth', 192);
+  await viewer.getByRole('button', { name: 'Пауза' }).click();
+  expect(await back(page)).toBe(true);
+  await expect(viewer).toHaveCount(0);
+  expect(await back(page)).toBe(false);
+});

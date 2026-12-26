@@ -10,6 +10,7 @@ export function useCallMedia({
 }) {
   const mounted = useRef(true);
   const operation = useRef(0);
+  const handoff = useRef(null);
   const latest = useRef({ callState, currentUser });
   latest.current = { callState, currentUser };
   useEffect(() => {
@@ -38,7 +39,7 @@ export function useCallMedia({
     if (!current(token)) return;
     const video = localVideoStreamRef.current;
     const screen = screenStreamRef.current;
-    screen?.getTracks().forEach(track => { track.onended = null; });
+    video?.getTracks().forEach(track => { track.onended = null; });
     localVideoStreamRef.current = null;
     screenStreamRef.current = null;
     if (videoRevisionRef) videoRevisionRef.current += 1;
@@ -68,6 +69,9 @@ export function useCallMedia({
     const previous = localVideoStreamRef.current;
     const videoTrack = stream.getVideoTracks()[0];
     const targets = new Set();
+    const swap = { previous, cameraEnded: false };
+    handoff.current = swap;
+    let ready = false;
     try {
       // A group member can join while a native replaceTrack is pending. Bring
       // every current peer up to date before stopping the previous capture.
@@ -81,7 +85,8 @@ export function useCallMedia({
         }
         pending = peers().filter(pc => !targets.has(pc));
       }
-      if (videoTrack?.readyState === 'ended') throw new Error('Capture ended before activation');
+      if (!videoTrack || videoTrack.readyState === 'ended') throw new Error('No live video capture');
+      ready = true;
     } catch (error) {
       // A failed replacement must not leave an otherwise working camera sender
       // pointing at the newly rejected/stopped display stream.
@@ -97,14 +102,28 @@ export function useCallMedia({
       }
       stopStreamTracks(stream);
       throw error;
+    } finally {
+      if (handoff.current === swap) handoff.current = null;
+      if (!ready && swap.cameraEnded) previous?.getVideoTracks()[0]?.onended?.();
     }
     if (!current(token)) { stopStreamTracks(stream); return false; }
-    screenStreamRef.current?.getTracks().forEach(track => { track.onended = null; });
+    previous?.getTracks().forEach(track => { track.onended = null; });
     localVideoStreamRef.current = stream;
     screenStreamRef.current = screen ? stream : null;
     if (videoRevisionRef) videoRevisionRef.current += 1;
     setLocalVideoStream(stream);
     setIsScreenSharing(screen);
+    if (!screen) {
+      videoTrack.onended = () => {
+        if (!current(token, false) || localVideoStreamRef.current !== stream) return;
+        wasCameraActiveRef.current = false;
+        // Switching senders is atomic: a stop signal mid-replace would erase
+        // the receiver's track even if the new source then uses that sender.
+        if (handoff.current?.previous === stream) { handoff.current.cameraEnded = true; return; }
+        // A permission picker may still be open. Do not cancel its operation.
+        void clearVideo({ ...token, operation: operation.current });
+      };
+    }
     if (previous !== stream) stopStreamTracks(previous);
     report(token, null);
     await triggerRenegotiation();
@@ -145,13 +164,12 @@ export function useCallMedia({
     if (screenStreamRef.current) { await stopScreenSharing(true); return; }
     const token = begin();
     if (!current(token)) return;
-    const hadCamera = Boolean(localVideoStreamRef.current);
     try {
       // Retain the camera until display permission succeeds. Canceling the
       // browser picker must not stop a working camera or reopen its permission.
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
       if (!current(token)) { stopStreamTracks(stream); return; }
-      wasCameraActiveRef.current = hadCamera;
+      wasCameraActiveRef.current = Boolean(localVideoStreamRef.current);
       const screenTrack = stream.getVideoTracks()[0];
       screenTrack.onended = () => {
         if (current(token, false) && screenStreamRef.current === stream) void stopScreenSharing(true);

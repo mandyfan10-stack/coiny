@@ -796,3 +796,88 @@ for (const interruption of ['touchcancel', 'remote hangup']) {
     }
   });
 }
+
+async function openCameraCall(page) {
+  // Synthetic calls need only this fixture's local origin, including assets.
+  await page.route(/^https?:/, route => {
+    const host = new URL(route.request().url()).hostname;
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(host) ? route.continue() : route.abort();
+  });
+  await open(page, '?overlay=A');
+  await page.getByRole('button', {name:'Start A', exact:true}).click();
+  await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  await page.getByRole('button', {name:'Accept B', exact:true}).evaluate(button => button.click());
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.pcs.filter(pc =>
+    pc.signalingState === 'stable' && pc.localDescription && pc.remoteDescription).length)).toBe(2);
+}
+
+test('losing an active camera clears the call tile and one click can enable video again', async ({page}) => {
+  await openCameraCall(page);
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices, realCapture = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async constraints => {
+      if (!constraints.video) return realCapture(constraints);
+      devices.getUserMedia = realCapture; // The second click requests a new ordinary fixture camera.
+      if (typeof MediaStreamTrackGenerator === 'function') {
+        const track = new MediaStreamTrackGenerator({kind:'video'});
+        const writer = track.writable.getWriter();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 32;
+        canvas.getContext('2d').fillRect(0, 0, 32, 32);
+        const timer = setInterval(() => {
+          const frame = new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000) });
+          writer.write(frame).catch(() => {});
+          frame.close();
+        }, 120);
+        // Closing the source, unlike track.stop(), delivers the browser's own
+        // ended event. No physical device or OS permissions are manipulated.
+        window.__endCameraSource = () => { clearInterval(timer); return writer.close(); };
+        return new MediaStream([track]);
+      }
+      const stream = await realCapture(constraints);
+      const track = stream.getVideoTracks()[0];
+      // Engines without a main-thread track generator exercise the same DOM
+      // callback explicitly, with a genuinely ended synthetic camera track.
+      window.__endCameraSource = () => { track.stop(); track.dispatchEvent(new Event('ended')); };
+      return stream;
+    };
+  });
+  const enable = page.getByRole('button', {name:'Включить камеру', exact:true});
+  await enable.click();
+  await expect(page.getByRole('button', {name:'Выключить камеру', exact:true})).toBeVisible();
+  await expect(page.locator('.discord-stage-video')).toBeVisible();
+  const hasRemoteVideo = () => page.evaluate(() => Boolean(window.__callTransportTest.apis.B.remoteVideoStream));
+  await expect.poll(hasRemoteVideo).toBe(true);
+  await page.evaluate(() => window.__endCameraSource());
+  await expect(enable).toBeVisible();
+  await expect(page.locator('.discord-stage-video')).toHaveCount(0);
+  await expect.poll(hasRemoteVideo).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.events.filter(e => e.type === 'video-stopped' && e.sender === 'A').length)).toBe(1);
+  await enable.click();
+  await expect(page.getByRole('button', {name:'Выключить камеру', exact:true})).toBeVisible();
+  expect(await page.evaluate(() => window.__callTransportTest.apis.A.localVideoStream.getVideoTracks()[0].readyState)).toBe('live');
+  await expect.poll(hasRemoteVideo).toBe(true);
+  await expect(page.getByTestId('status-B')).toHaveText('connected');
+});
+
+test('camera loss during a native display handoff keeps the remote screen attached', async ({page}) => {
+  await openCameraCall(page);
+  await page.getByRole('button', {name:'Включить камеру', exact:true}).click();
+  await expect.poll(() => page.evaluate(() => !!window.__callTransportTest.apis.B.remoteVideoStream)).toBe(true);
+  await page.evaluate(() => { window.__callTransportTest.holdDisplayReplace = true; });
+  await page.getByRole('button', {name:'Демонстрация экрана', exact:true}).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__callTransportTest.releaseDisplayReplace)).toBe('function');
+  await page.evaluate(() => {
+    const control = window.__callTransportTest;
+    const track = control.apis.A.localVideoStream.getVideoTracks()[0];
+    track.stop(); track.dispatchEvent(new Event('ended'));
+    // Native replacement already assigned the screen. Only completion is held.
+    control.releaseDisplayReplace();
+  });
+  await expect(page.getByRole('button', {name:'Остановить демонстрацию экрана'})).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const {apis:{A,B}, pcs} = window.__callTransportTest;
+    return B.callState.isRemoteScreenSharing && Boolean(B.remoteVideoStream)
+      && pcs.some(pc => pc.getSenders().some(s => s.track === A.localVideoStream?.getVideoTracks()[0]));
+  })).toBe(true);
+});
