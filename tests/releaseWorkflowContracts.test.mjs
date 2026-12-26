@@ -159,3 +159,8 @@ test('installer publication waits for the served entry, not simply the gh-pages 
   assert.match(deploy, /gh api "repos\/\$GITHUB_REPOSITORY\/pages" --jq \.html_url/);
   assert.doesNotMatch(deploy.split('name: Confirm the staged entry page is live')[1], /continue-on-error|\|\| true/);
 });
+
+test('Pages promotion is serialized across release tags without cancelling an active publisher', () => {
+  const deploy=workflow.match(/\n  deploy:\n([\s\S]*?)(?=\n  \w+:|$)/)?.[1] ?? '';
+  assert.match(deploy,/concurrency:\n      group: coiny-production-pages-promotion\n      cancel-in-progress: false/);
+});

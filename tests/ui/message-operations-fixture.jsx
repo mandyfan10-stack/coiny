@@ -104,6 +104,10 @@ function Harness() {
  control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = queue;
  control.removeSaved = () => setChats(previous => previous.filter(chat => chat.id !== 'saved'));
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
+  openSavedMessages: async (...args) => {
+   if (control.holdSaved) await new Promise(resolve => { control.releaseSaved = resolve; });
+   return actions.openSavedMessages(...args);
+  },
   acknowledgeDraft: async (...args) => { await drafts.acknowledgeDraft(...args); control.acknowledged++; },
   renderAvatar, getChatStatus: () => 'Группа', onlineUsers: new Set(), stories, activeStoryId, setActiveStoryId, typingStatuses,
   installedStickers: [], sendTypingStatus: (chatId, typing) => (control.typingEvents ||= []).push([user.id, chatId, typing]), viewStory: noop, isOnline: true, isChatLoading: {},

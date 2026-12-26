@@ -125,6 +125,7 @@ npm run test:ui       # настройки, шапка, панель медиа,
 
 ### Запуск Electron в режиме разработки:
 ```bash
+npm run build
 npm run electron:dev
 ```
 

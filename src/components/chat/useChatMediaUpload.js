@@ -44,7 +44,7 @@ export default function useChatMediaUpload({
   e2eePrivateKey,
   sendMessage,
   replyingTo,
-  setReplyingTo,
+  acknowledgeReply,
   isBlocked,
 }) {
   const [progress, setProgress] = useState(null);
@@ -108,7 +108,7 @@ export default function useChatMediaUpload({
         caption, replyingTo?.id, media, offlineBlob, offlineBlob ? mediaType : null, messageId, { chatId: scope.chatId }
       );
       if (result === false) throw new Error('Не удалось отправить вложение.');
-      if (isCurrent()) setReplyingTo(null);
+      if (isCurrent()) acknowledgeReply();
     };
 
     try {
@@ -149,16 +149,17 @@ export default function useChatMediaUpload({
   const uploadAndSendRecord = async (blob, mode, isCurrent = () => true) => {
     if (!isCurrent()) return;
     const finishUpload = beginUpload();
+    const messageId = crypto.randomUUID();
     const mediaType = getRecordingMediaType(mode);
     const caption = getRecordingCaption(mode);
     // This handler is captured when the gesture starts, including original reply.
     const deliver = async (media, offlineBlob = null) => {
       if (!isCurrent()) return;
       const result = await sendMessage(
-        caption, replyingTo?.id, media, offlineBlob, offlineBlob ? mediaType : null, null, { chatId: activeChat.id }
+        caption, replyingTo?.id, media, offlineBlob, offlineBlob ? mediaType : null, messageId, { chatId: activeChat.id }
       );
       if (result === false) throw new Error('Не удалось отправить запись.');
-      if (isCurrent()) setReplyingTo(null);
+      if (isCurrent()) acknowledgeReply();
     };
 
     try {
@@ -170,13 +171,13 @@ export default function useChatMediaUpload({
       if (isSupabaseConfigured) {
         if (!navigator.onLine) {
           await deliver(null, blob);
-          return;
+          return true;
         }
         // E2EE chats must never fall back to uploading plaintext.
         const blobToUpload = await prepareBlobForUpload(blob);
         if (!isCurrent()) return;
         const reference = await uploadToAttachments(
-          `record_${crypto.randomUUID()}.${extensionForMedia(blob.type, mediaType)}`,
+          `msg_${messageId}.${extensionForMedia(blob.type, mediaType)}`,
           blobToUpload,
           blobToUpload.type || blob.type,
         );
@@ -185,12 +186,13 @@ export default function useChatMediaUpload({
         const dataUrl = await readAsDataUrl(blob);
         await deliver(dataUrl);
       }
+      return true;
     } catch (err) {
       if (!isCurrent()) return;
       if (isNetworkError(err)) {
         try {
           await deliver(null, blob);
-          return;
+          return true;
         } catch (queueError) {
           if (isCurrent()) alert('Не удалось сохранить запись: ' + queueError.message);
           return;

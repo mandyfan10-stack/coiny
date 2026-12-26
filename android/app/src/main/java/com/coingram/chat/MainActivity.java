@@ -1,6 +1,8 @@
 package com.coingram.chat;
 
 import com.getcapacitor.BridgeActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.lifecycle.Lifecycle;
 
 import android.os.Bundle;
 import android.webkit.WebView;
@@ -35,22 +37,39 @@ public class MainActivity extends BridgeActivity {
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
         }
-    }
+        // AndroidX bridges both legacy Back and Android 16 predictive Back.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            private boolean pending;
 
-    @Override
-    public void onBackPressed() {
-        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
-        if (webView != null) {
-            webView.evaluateJavascript(
-                "(function() { if (typeof window.handleAndroidBackButton === 'function') { return window.handleAndroidBackButton(); } return false; })()",
-                value -> {
-                    if ("false".equals(value) || "null".equals(value)) {
-                        MainActivity.super.onBackPressed();
-                    }
+            private void delegateBack() {
+                setEnabled(false);
+                try {
+                    getOnBackPressedDispatcher().onBackPressed();
+                } finally {
+                    setEnabled(true);
                 }
-            );
-            return;
-        }
-        super.onBackPressed();
+            }
+
+            @Override
+            public void handleOnBackPressed() {
+                if (pending) return;
+                WebView view = getBridge() != null ? getBridge().getWebView() : null;
+                if (view == null) {
+                    delegateBack();
+                    return;
+                }
+                pending = true;
+                view.evaluateJavascript(
+                    "(typeof window.handleAndroidBackButton === 'function' && window.handleAndroidBackButton() === true)",
+                    handled -> {
+                        pending = false;
+                        if (!isFinishing() && !isDestroyed() && !"true".equals(handled)
+                            && getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)) {
+                            delegateBack();
+                        }
+                    }
+                );
+            }
+        });
     }
 }

@@ -64,7 +64,8 @@ export function createWebPushService({ client, publicKey, registration, storage,
           if (enabled) throw new Error('Этот браузер не поддерживает фоновые уведомления.');
           return;
         }
-        if (!enabled || permission() !== 'granted') { await disable(worker); return; }
+        const wantsPush = () => enabled && storage()?.getItem(`coingram-notifications-${userId}`) !== 'false';
+        if (!wantsPush() || permission() !== 'granted') { await disable(worker); return; }
         const key = decodePushPublicKey(publicKey);
         let subscription = await bounded(worker.pushManager.getSubscription());
         // An endpoint must never be reused across accounts or VAPID key rotations.
@@ -75,12 +76,16 @@ export function createWebPushService({ client, publicKey, registration, storage,
           subscription = null;
         }
         subscription ??= await bounded(worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+        if (currentAccount && await bounded(currentAccount()) !== userId) return;
+        if (!wantsPush()) { await disable(worker); return; }
         const keys = subscription.toJSON().keys;
         if (!keys?.p256dh || !keys.auth) throw new Error('Браузер не предоставил ключи уведомлений.');
         const { error } = await bounded(client.rpc('register_web_push_subscription', {
           p_owner_id: userId, p_endpoint: subscription.endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth
         }));
         if (error) throw new Error('Не удалось подключить фоновые уведомления. Повторите попытку.');
+        if (currentAccount && await bounded(currentAccount()) !== userId) return;
+        if (!wantsPush()) { await disable(worker); return; }
         storage()?.setItem(OWNER_KEY, userId);
       });
     },

@@ -50,6 +50,7 @@ export default function CallOverlay() {
     acceptCall,
     rejectCall,
     retryCallConnection,
+    retryMicrophone,
     localVideoStream,
     remoteVideoStream,
     toggleCallVideo,
@@ -774,19 +775,19 @@ export default function CallOverlay() {
 
               <button
                 type="button"
-                className={`call-ctrl-btn ctrl-secondary ${callState.muted ? 'active-mute' : ''}`}
-                onClick={toggleCallMute}
-                disabled={callState.status === 'ended'}
-                title={callState.muted ? 'Включить микрофон' : 'Отключить микрофон'}
+                className={`call-ctrl-btn ctrl-secondary ${(callState.muted || callState.microphoneUnavailable) ? 'active-mute' : ''}`}
+                onClick={callState.microphoneUnavailable ? retryMicrophone : toggleCallMute}
+                disabled={callState.status === 'ended' || callState.microphoneRecovering}
+                title={callState.microphoneUnavailable ? 'Восстановить микрофон' : callState.muted ? 'Включить микрофон' : 'Отключить микрофон'}
               >
-                {callState.muted ? <MicOff size={20} /> : <Mic size={20} />}
+                {(callState.muted || callState.microphoneUnavailable) ? <MicOff size={20} /> : <Mic size={20} />}
               </button>
 
               <button
                 type="button"
                 className={`call-ctrl-btn ctrl-secondary ${voiceEnhancementEnabled ? 'active-enhancement active-video' : ''}`}
                 onClick={toggleVoiceEnhancement}
-                disabled={callState.status !== 'connected'}
+                disabled={callState.status !== 'connected' || callState.microphoneUnavailable}
                 title={voiceEnhancementEnabled ? 'Шумоподавление: Включено' : 'Шумоподавление: Выключено'}
                 aria-label={voiceEnhancementEnabled ? 'Шумоподавление: Включено' : 'Шумоподавление: Выключено'}
               >

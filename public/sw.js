@@ -55,13 +55,37 @@ if (shell) {
       // Only the plain start page. Query-bearing callbacks and subroutes stay on the network.
       if (req.url !== scope && req.url !== urlOf('index.html')) return;
       event.respondWith((async () => {
-        let response;
+        // A gateway can keep the connection open without ever returning headers.
+        // Race only the public launch document, not navigation to other URLs.
+        const abort = new AbortController();
+        const cancel = () => abort.abort();
+        req.signal.addEventListener('abort', cancel, { once: true });
+        if (req.signal.aborted) cancel();
+        let timer, response;
+        const readInstalled = () => caches.match(snapshot, { cacheName }).catch(() => undefined);
+        const live = fetch(req, { signal: abort.signal });
         try {
-          response = await fetch(req);
+          const deadline = new Promise(resolve => {
+            timer = setTimeout(async () => {
+              const cached = await readInstalled();
+              // When evicted, keep waiting for the original request (no second fetch).
+              resolve(cached ? { cached } : live);
+            }, 4000);
+          });
+          const first = await Promise.race([live, deadline]);
+          if (first.cached) {
+            cancel();
+            return first.cached;
+          }
+          response = first;
         } catch (err) {
-          const cached = await caches.match(snapshot, { cacheName });
+          if (req.signal.aborted) throw err;
+          const cached = await readInstalled();
           if (cached) return cached;
           throw err;
+        } finally {
+          clearTimeout(timer);
+          req.signal.removeEventListener('abort', cancel);
         }
         // A temporary hosting outage can still return a valid HTTP response.
         // Never replace a redirect, access denial, removed page or successful release.

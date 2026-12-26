@@ -5,6 +5,7 @@ import '../../src/components/SettingsModal.css';
 import { AuthContext } from '../../src/context/AuthContext';
 import { E2EEContext } from '../../src/context/E2EEContext';
 import { ChatContext } from '../../src/context/ChatContext';
+import { useChatActions } from '../../src/context/chat/useChatActions';
 import { useChatUiState } from '../../src/context/chat/useChatUiState';
 import { renderAvatar } from '../../src/context/chat/renderAvatar';
 import { toggleUserReaction } from '../../src/utils/reactionUtils';
@@ -79,6 +80,7 @@ function Harness() {
   const activeChat = chats.find(item => item.id === ui.activeChatId);
   const updateMessages = (chatId, update) => setChats(previous => previous.map(item => item.id === chatId ? { ...item, messages: update(item.messages) } : item));
   const updateProfile = async patch => { setCurrentUser(previous => ({ ...previous, ...patch })); return { ...currentUser, ...patch }; };
+  const actions = useChatActions({ currentUser, chats, setChats, activeChatId: ui.activeChatId, setActiveChatId });
   const value = {
     ...ui, chats, setChats, activeChat, currentUser, renderAvatar, isOnline: true, onlineUsers: new Set([anna.id]),
     getChatStatus: item => item.type === 'group' ? '3 участника' : 'был(а) недавно',
@@ -89,6 +91,7 @@ function Harness() {
     viewStory: setActiveStoryId, deleteStory: () => setActiveStoryId(null),
     createChat: async (name, type, members = []) => { requests.push({ kind: 'createChat', name, type, members: members.map(user => user.id) }); return { id: 'created' }; }, importStickerPack: noop,
     deleteChat: noop, clearChatMessages: noop, updateChatAvatar: noop, updateChatSettings: noop, addMemberToChat: addMember, toggleMemberRole: noop, openUserProfile: noop,
+    ...(surface === 'group-preferences' ? { deleteChat: actions.deleteChat, updateChatSettings: actions.updateChatSettings } : {}),
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
     openSavedMessages: () => ui.setActiveChatId('saved'),
     sendMessage: (text, replyTo, media) => updateMessages(activeChat.id, previous => [...previous, message('sent-' + previous.length, text, self, 23, { replyTo, media })]),

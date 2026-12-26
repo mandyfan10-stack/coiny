@@ -673,3 +673,36 @@ test('a read receipt arriving before its message is rendered keeps the sender’
   }, source)).toEqual(expected);
  }
 });
+
+test('forward search cannot send to a previously selected invisible recipient', async ({page}) => {
+ test.setTimeout(90000);
+ await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+ await open(page); await action(page, 'two', 'Переслать');
+ const dialog = page.getByRole('dialog', {name:'Переслать сообщения'});
+ const recipient = dialog.getByRole('option', {name:'Друзья'});
+ const send = dialog.getByRole('button', {name:'Отправить', exact:true});
+ await recipient.click(); await expect(send).toBeEnabled();
+ const query = dialog.getByLabel('Найти чат для пересылки');
+ await query.fill('Несуществующий адресат'); await expect(dialog.getByRole('option')).toHaveCount(0);
+ await expect(send).toBeDisabled();
+ await query.fill(''); await expect(send).toBeDisabled();
+ await recipient.click(); await send.click();
+ await expect(dialog).toHaveCount(0);
+ await select(page,'target'); await expect(page.locator('[data-message-id]')).toHaveCount(1);
+});
+
+test('late Saved creation cannot replace a newer forward recipient', async ({page}) => {
+ test.setTimeout(90000);
+ await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSaved = true; window.__messageOperations.removeSaved(); });
+ await action(page, 'two', 'Переслать');
+ const dialog = page.getByRole('dialog',{name:'Переслать сообщения'});
+ await dialog.getByRole('button',{name:'Добавить «Избранное»'}).click();
+ const recipient = dialog.getByRole('option',{name:'Друзья'});
+ await recipient.click(); await page.evaluate(() => window.__messageOperations.releaseSaved());
+ await expect(dialog.getByRole('option',{name:'Избранное'})).toHaveAttribute('aria-selected','false');
+ await expect(recipient).toHaveAttribute('aria-selected','true');
+ await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
+ await select(page,'target'); await expect(page.locator('[data-message-id]')).toHaveCount(1);
+});

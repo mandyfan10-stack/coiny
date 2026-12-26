@@ -15,7 +15,7 @@ import { loadOfflineQueue } from '../../services/offlineQueue';
 import { createManagedObjectUrl } from '../../utils/objectUrlRegistry';
 import { decryptMessageFields, resolveSharedKey } from './decryptHelpers';
 import { compareMessages, getMessageCursor } from '../../utils/messageCursor.ts';
-import { createHistorySnapshot, retainCachedMessage } from '../../utils/messageHistory.js';
+import { createHistorySnapshot, retainCachedMessage, staleArchiveIds } from '../../utils/messageHistory.js';
 
 const PAGE_SIZE = 100;
 const MAX_RECONNECT_PAGES = 20;
@@ -146,8 +146,9 @@ export function useChatLoader({
       if (write.request !== appliedList.current || write.session !== session || !isCurrentSession()) continue;
       if (write.previews) {
         const updatedChats = write.previews.map(chat => {
-          const current = new Map((visible.get(chat.id)?.messages || []).map(m => [m.id, m]));
-          return { ...chat, messages: chat.messages.flatMap(m => current.has(m.id)
+          const committed = visible.get(chat.id);
+          const current = new Map((committed?.messages || []).map(m => [m.id, m]));
+          return { ...chat, unread_count: committed?.unread_count ?? chat.unread_count, messages: chat.messages.flatMap(m => current.has(m.id)
             ? [{ ...m, reactions: current.get(m.id).reactions }] : []) };
         });
         void saveCachedChatList(updatedChats, currentUserId);
@@ -273,8 +274,13 @@ export function useChatLoader({
     try {
       const data = await dataService.fetchChats(currentUserId);
       if (!current()) return;
-      // Guard non-array payloads (RPC/edge/proxy) so we never throw "X is not iterable".
-      const list = Array.isArray(data) ? data : [];
+      // A malformed list is not proof of missing membership. Do not publish,
+      // advance the success watermark, or consume a pending notification.
+      if (!Array.isArray(data) || data.some(chat => typeof chat?.id !== 'string' || !chat.id.trim())) return;
+      const list = data;
+      // Guard the entire await chain through the deferred React commit. Object
+      // identity also detects a count that changed twice back to its old value.
+      const countBaseline = new Map(chatsRef.current.map(chat => [chat.id, chat]));
       const live = dataService.isLive();
       const counts = live
         ? await dataService.fetchUnreadChatCounts(list.map((chat) => chat.id)).catch((error) => {
@@ -363,8 +369,11 @@ export function useChatLoader({
         return updatedChats.map((nextChat) => {
           const existingChat = prev.find((chat) => chat.id === nextChat.id);
           const nextMessages = Array.isArray(nextChat.messages) ? nextChat.messages : [];
+          const unread = existingChat && Number.isSafeInteger(existingChat.unread_count)
+            && countBaseline.get(nextChat.id) !== existingChat
+            ? existingChat.unread_count : nextChat.unread_count ?? existingChat?.unread_count;
           if (!existingChat?.messages?.length) {
-            return { ...nextChat, messages: nextMessages };
+            return { ...nextChat, unread_count: unread, messages: nextMessages };
           }
 
           const original = new Map((baseline.get(nextChat.id) || []).map(m => [m.id, m.reactions]));
@@ -401,7 +410,7 @@ export function useChatLoader({
 
           return {
             ...nextChat,
-            unread_count: nextChat.unread_count ?? existingChat.unread_count,
+            unread_count: unread,
             messages: [...existingMessages, ...missingPreviewMessages].sort(
               (left, right) => new Date(left.timestamp) - new Date(right.timestamp)
             )
@@ -611,10 +620,19 @@ export function useChatLoader({
       );
       if (!isCurrentSession()) return 0;
 
+      // A stale opening read may still hold these exact deleted rows even
+      // after the archive's authoritative SELECT has resolved. Invalidate
+      // already-running reads; do not make a permanent session tombstone.
+      const currentAtResponse = chatsRef.current.find(c => c.id === chatId)?.messages || [];
+      for (const id of staleArchiveIds(currentAtResponse, baseline, decrypted, oldestCursor, 30)) {
+        deletions.confirm(chatId, id);
+      }
       setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
         if (c.id !== chatId || !isCurrentSession()) return c;
         const currentMessages = Array.isArray(c.messages) ? c.messages : [];
         const byId = new Map(currentMessages.map(message => [message.id, message]));
+        const prunedIds = staleArchiveIds(currentMessages, baseline, decrypted, oldestCursor, 30);
+        for (const id of prunedIds) byId.delete(id);
         for (const incoming of excludeDeleted(decrypted, chatId, deleteCursor)) {
           const existing = byId.get(incoming.id);
           // Don't resurrect a row removed, or roll back reactions received, while the page was in flight.
@@ -623,7 +641,8 @@ export function useChatLoader({
           byId.set(incoming.id, confirmed);
         }
         const finalMessages = preserveMessageRevisions(currentMessages, [...byId.values()].sort(compareMessages));
-        saveCachedMessagesBatch(chatId, finalMessages, currentUserId);
+        // Both relational and legacy stores reconcile in the same transaction.
+        saveCachedMessagesBatch(chatId, finalMessages, currentUserId, prunedIds.size ? { prunedIds } : null);
         return { ...c, messages: finalMessages };
       }));
       // The next page starts before the raw server page, even if its first row was deleted.

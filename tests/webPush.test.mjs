@@ -110,3 +110,26 @@ test('delivery removes expired endpoints, retains transient failures, and sends 
   assert.equal(sent.some(item => item.payload.includes('secret plaintext')), false);
   assert.deepEqual(JSON.parse(sent[0].payload), { data: { ownerId: 'alice', chatId: 'chat-1', messageId: 'message-1' } });
 });
+
+test('stale tab sync cannot re-register a device disabled by its owner in a different tab', async () => {
+  const f = fixture();
+  await f.service.sync('alice', true);
+  f.local.set('coingram-notifications-alice', 'false');
+  await f.service.sync('alice', false);
+  await f.service.sync('alice', true);
+  assert.equal(await f.worker.pushManager.getSubscription(), null);
+  assert.equal(f.calls.filter(c => c.name === 'register_web_push_subscription').length, 1);
+});
+
+test('opt-out during a delayed registration does not leave an active endpoint', async () => {
+  const f = fixture();
+  const subscribe = f.worker.pushManager.subscribe;
+  f.worker.pushManager.subscribe = async (...args) => {
+    const granted = await subscribe(...args);
+    f.local.set('coingram-notifications-alice','false');
+    return granted;
+  };
+  await f.service.sync('alice', true);
+  assert.equal(await f.worker.pushManager.getSubscription(), null);
+  assert.ok(!f.calls.some(c => c.name === 'register_web_push_subscription'));
+});

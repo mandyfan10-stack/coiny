@@ -64,10 +64,10 @@ export function useStories(currentUser) {
     }
   }, [session, setStories]);
 
-  const publishStory = useCallback(async (media, caption) => {
+  const publishStory = useCallback(async (media, caption, storyId) => {
     if (!session.ownerId || sessionRef.current !== session) return null;
     try {
-      const data = await dataService.publishStory(session.ownerId, media, caption);
+      const data = await dataService.publishStory(session.ownerId, media, caption, storyId);
       if (sessionRef.current !== session) return null;
       await fetchStories();
       return sessionRef.current === session ? data : null;

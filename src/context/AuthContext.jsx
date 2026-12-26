@@ -10,6 +10,27 @@ export const AuthContext = createContext();
 const AUTH_BOOTSTRAP_TIMEOUT_MS = 4_000;
 const AUTH_PROFILE_TIMEOUT_MS = 3_500;
 
+// Session correlation only: the SDK authenticated these sessions. Never make an
+// authorization decision from an unverified claim or expose either token.
+function sessionIdentity(accessToken) {
+  try {
+    const payload = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const id = JSON.parse(atob(payload)).session_id;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameSdkSession(previous, next) {
+  const before = previous?.access_token;
+  const after = next?.access_token;
+  if (!before || !after) return false;
+  if (before === after) return true;
+  const id = sessionIdentity(before);
+  return id !== null && id === sessionIdentity(after);
+}
+
 function withTimeout(promise, ms, label) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
@@ -52,9 +73,17 @@ export const AuthProvider = ({ children }) => {
           console.warn('Failed to clear local application data after session loss:', error);
         });
       };
-      const applySession = (session) => {
+      const applySession = (session, event) => {
         const requestId = ++authRequestId;
-        if (session) accountActivityRef.current += 1;
+        // A token refresh or a profile retry is not a new sign-in. A true
+        // replacement (including another sign-in to the same account) must still
+        // invalidate an in-flight sign-out continuation.
+        // GoTrue also re-emits SIGNED_IN on focus; it can report a rotated
+        // access token that still belongs to the original login session.
+        if (session && (latestSession?.user.id !== session.user.id ||
+          (event === 'SIGNED_IN' && !sameSdkSession(latestSession, session)))) {
+          accountActivityRef.current += 1;
+        }
         if (latestSession?.user.id !== session?.user.id) authGenerationRef.current += 1;
         latestSession = session;
         const previousUser = currentUserRef.current;
@@ -138,7 +167,7 @@ export const AuthProvider = ({ children }) => {
         if (event === 'INITIAL_SESSION' && receivedLiveEvent) return;
         if (event !== 'INITIAL_SESSION') receivedLiveEvent = true;
         authEventVersion += 1;
-        applySession(session);
+        applySession(session, event);
       });
       return () => {
         cancelled = true;
@@ -161,6 +190,18 @@ export const AuthProvider = ({ children }) => {
       setAuthLoading(false);
     }
   }, []);
+  useEffect(() => {
+    const onStorage = event => {
+      const owner = currentUserRef.current?.id;
+      if (!owner || event.storageArea !== localStorage || event.key !== `coingram-notifications-${owner}`) return;
+      const enabled = localStorage.getItem(event.key) !== 'false';
+      setCurrentUser(previous => previous?.id === owner && previous.notificationsEnabled !== enabled
+        ? { ...previous, notificationsEnabled: enabled } : previous);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const signUpWithUsername = async (username, password, displayName, options = {}) => {
     if (typeof options.rememberMe === 'boolean') authStorage.setRememberMe(options.rememberMe);
     return await dataService.signUp(username, password, displayName);

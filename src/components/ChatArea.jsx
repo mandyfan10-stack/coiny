@@ -135,6 +135,8 @@ export default function ChatArea() {
   };
   const inputVal = editingMessage ? editText : draft.text;
   const replyingTo = draft.replyTo;
+  const replyRevision = useRef(0);
+  const submittedReplyRevision = replyRevision.current;
   const setInputVal = value => {
     const next = typeof value === 'function' ? value(inputVal) : value;
     if (editingMessage) setEditText(next);
@@ -142,6 +144,7 @@ export default function ChatArea() {
   };
   const setReplyingTo = value => {
     if (sending && editingMessage) return;
+    replyRevision.current++;
     if (value) setEditingMessage(null);
     writeDraft({ ...draftRef.current.value, replyTo: value });
   };
@@ -225,7 +228,10 @@ export default function ChatArea() {
     e2eePrivateKey,
     sendMessage,
     replyingTo,
-    setReplyingTo,
+    acknowledgeReply: () => {
+      if (replyingTo && draftRef.current.owner === draftOwner && draftRef.current.value.replyTo === replyingTo &&
+          replyRevision.current === submittedReplyRevision) setReplyingTo(null);
+    },
     isBlocked: Boolean(editingMessage || sending || !canPost || !canSendMedia || recipientMissingE2EE),
   });
 
@@ -470,7 +476,7 @@ export default function ChatArea() {
             historyStatus={historyLoadStatus?.[activeChat.id]}
             onRetryHistory={() => loadActiveChatMessages(activeChat.id)}
             messagesEndRef={scroll.messagesEndRef}
-            isSelected={id => selection?.has(id) || false}
+            selection={selection}
             currentMatchId={search.currentMatchId}
             bubbleProps={{
               renderAvatar,
@@ -540,6 +546,9 @@ export default function ChatArea() {
         fileInputRef,
         handleFileChange,
         uploading,
+        savedTake: recorder.savedTake,
+        savedTakeUrl: recorder.savedTakeUrl,
+        sendSavedTake: recorder.sendSavedTake,
         isRecording: recorder.isRecording,
         isRecordingStarting: recorder.isRecordingStarting,
         isRecordingLocked: recorder.isRecordingLocked,

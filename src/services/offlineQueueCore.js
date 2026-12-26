@@ -1,13 +1,19 @@
 // @ts-check
 /** @param {unknown} err */
 export function isNetworkError(err) {
-  const message = String(/** @type {{ message?: unknown } | null | undefined} */ (err)?.message || '');
+  const error = /** @type {{ message?: unknown, code?: unknown, status?: unknown, statusCode?: unknown, name?: unknown } | null | undefined} */ (err);
+  const message = String(error?.message || '').trim();
+  const status = Number(error?.status ?? error?.statusCode);
+  // A real server rejection isn't an offline retry even when connectivity
+  // changed by the time the catch handler ran.
+  if (status >= 400 || (/^(?:[0-9A-Z]{5}|PGRST[0-9]+)$/i).test(String(error?.code || ''))) return false;
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   return offline
-    || /FetchError/i.test(message)
-    || /failed to fetch/i.test(message)
-    || /networkerror/i.test(message)
-    || /NetworkError/i.test(message);
+    || /FetchError|failed to fetch|networkerror/i.test(message)
+    // WebKit fetch rejects with TypeError("Load failed"). PostgREST
+    // serializes it as "TypeError: Load failed" on a status-zero response.
+    || (error?.name === 'TypeError' && /^load failed$/i.test(message))
+    || /^TypeError:\s*load failed$/i.test(message);
 }
 
 /**

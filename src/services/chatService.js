@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { isMockOnlyBotProfile, isMockOnlyBotUsername } from '../utils/mockOnlyBots';
+import { saveGroupPreference } from './groupSettingsPatch.js';
 import { SAVED_MESSAGES_DISPLAY_NAME } from '../utils/savedMessages';
 
 
@@ -127,7 +128,10 @@ export const chatService = {
         .eq('profile_id', userId);
       if (membershipError) throw membershipError;
 
-      const memberChatIds = [...new Set((memberships || []).map((row) => row.chat_id).filter(Boolean))];
+      if (!Array.isArray(memberships) || memberships.some(row => typeof row?.chat_id !== 'string' || !row.chat_id.trim())) {
+        throw new Error('Invalid chat memberships response');
+      }
+      const memberChatIds = [...new Set(memberships.map((row) => row.chat_id))];
       const [memberChatsResult, createdChatsResult] = await Promise.all([
         memberChatIds.length > 0
           ? supabase.from('chats').select(CHAT_SELECT).in('id', memberChatIds)
@@ -138,8 +142,11 @@ export const chatService = {
       if (createdChatsResult.error) throw createdChatsResult.error;
 
       const chatsById = new Map();
-      for (const chat of [...(memberChatsResult.data || []), ...(createdChatsResult.data || [])]) {
-        if (chat?.id) chatsById.set(chat.id, chat);
+      for (const rows of [memberChatsResult.data, createdChatsResult.data]) {
+        if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== 'string' || !row.id.trim())) {
+          throw new Error('Invalid chats response');
+        }
+        for (const chat of rows) chatsById.set(chat.id, chat);
       }
       const rawChats = [...chatsById.values()];
 
@@ -356,31 +363,30 @@ export const chatService = {
           String(user.username || '').toLowerCase().includes(cleanQuery)
           || String(user.name || user.display_name || '').toLowerCase().includes(cleanQuery)
         ))
+        .sort((a, b) => Number(String(b.username || '').toLowerCase() === cleanQuery) - Number(String(a.username || '').toLowerCase() === cleanQuery)
+          || String(a.username || '').localeCompare(String(b.username || '')) || String(a.id).localeCompare(String(b.id)))
         .slice(0, limit);
     }
 
     const escapedQuery = cleanQuery.replace(/[\\%_]/g, '\\$&');
     const pattern = `%${escapedQuery}%`;
-    const createQuery = column => {
-      let request = supabase
-        .from('profiles')
+    const createQuery = (column, exact = false) => {
+      let request = supabase.from('profiles')
         .select('id, username, display_name, avatar, avatar_color, bio, banner')
-        .neq('id', excludeUserId)
-        .ilike(column, pattern)
-        .limit(limit);
+        .neq('id', excludeUserId);
+      request = exact ? request.eq(column, cleanQuery) : request.ilike(column, pattern);
+      request = request.order('username').order('id').limit(exact ? 1 : limit);
       if (signal) request = request.abortSignal(signal);
       return request;
     };
 
-    const [usernameResult, displayNameResult] = await Promise.all([
-      createQuery('username'),
-      createQuery('display_name')
+    // Don't hope the exact handle happens to occur in a limited substring page.
+    const results = await Promise.all([
+      createQuery('username', true), createQuery('username'), createQuery('display_name')
     ]);
-    if (usernameResult.error) throw usernameResult.error;
-    if (displayNameResult.error) throw displayNameResult.error;
-
+    for (const result of results) if (result.error) throw result.error;
     const uniqueProfiles = new Map();
-    [...(usernameResult.data || []), ...(displayNameResult.data || [])]
+    results.flatMap(result => result.data || [])
       .forEach(profile => {
         // Never surface mock-only demo bots in live Supabase search.
         if (isMockOnlyBotProfile(profile)) return;
@@ -637,15 +643,8 @@ export const chatService = {
     }
   },
 
-  updateChatSettings: async (chatId, newSettings) => {
-    if (isSupabaseConfigured) {
-      const { error } = await supabase
-        .from('chats')
-        .update({ settings: newSettings })
-        .eq('id', chatId);
-      if (error) throw error;
-    }
-  },
+  updateChatSettings: (chatId, field, checked, isCurrent) =>
+    saveGroupPreference(isSupabaseConfigured ? supabase : null, chatId, field, checked, isCurrent),
 
   joinChatByInvite: async (userId, rawInvite) => {
     const cleanInvite = String(rawInvite || '').trim().replace(/^@+/, '');

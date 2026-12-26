@@ -109,7 +109,9 @@ test('MainActivity.java delegates onBackPressed to window.handleAndroidBackButto
     new URL('../android/app/src/main/java/com/coingram/chat/MainActivity.java', import.meta.url),
     'utf8'
   );
-  assert.match(mainActivityCode, /onBackPressed/);
+  assert.match(mainActivityCode, /getOnBackPressedDispatcher\(\)\.addCallback\(this, new OnBackPressedCallback\(true\)/);
+  assert.match(mainActivityCode, /handleOnBackPressed\(\)/);
+  assert.match(mainActivityCode, /setEnabled\(false\);[\s\S]*getOnBackPressedDispatcher\(\)\.onBackPressed\(\);/);
   assert.match(mainActivityCode, /handleAndroidBackButton/);
 });
 

@@ -144,3 +144,62 @@ for (const nextId of ['another-owner', 'owner']) {
     expect(await page.evaluate(() => localStorage.getItem('coingram-new-session-marker'))).toBe('preserve');
   });
 }
+
+test('token refresh during device cleanup does not silently cancel logout', async ({page}) => {
+  await open(page);
+  await bootstrap(page, 'owner');
+  await expect(page.getByTestId('owner')).toHaveText('owner');
+  await page.evaluate(() => {
+    window.__authSession.holdDisable = true;
+    window.__authSession.logoutResult = window.__authSession.auth.logOut();
+  });
+  await page.waitForFunction(() => window.__authSession.releaseDisable);
+  await event(page, 'owner', 'TOKEN_REFRESHED');
+  await page.evaluate(async () => { window.__authSession.releaseDisable(); await window.__authSession.logoutResult; });
+  await expect(page.getByRole('button',{name:'Войти в аккаунт'})).toBeVisible();
+  await expect(page.getByTestId('owner')).toHaveCount(0);
+});
+
+for (const [label, firstToken, nextToken, replacement] of [
+  ['unchanged opaque token', 'opaque-a', 'opaque-a', false],
+  ['rotated token from same session', token('session-a', 1), token('session-a', 2), false],
+  ['new login for same owner', token('session-a', 1), token('session-b', 1), true],
+]) {
+  test(`focus SIGNED_IN during logout: ${label}`, async ({page}) => {
+    await open(page);
+    const user = {id:'owner'};
+    await page.evaluate(s => window.__authSession.bootstraps.shift()({data:{session:s}}), {user, access_token:firstToken});
+    await expect(page.getByTestId('owner')).toHaveText('owner');
+    await page.evaluate(() => {
+      window.__authSession.holdDisable = true;
+      window.__authSession.logoutResult = window.__authSession.auth.logOut();
+    });
+    await page.waitForFunction(() => window.__authSession.releaseDisable);
+    await page.evaluate(s => window.__authSession.event('SIGNED_IN', s), {user, access_token:nextToken});
+    const result = await page.evaluate(async () => { window.__authSession.releaseDisable(); return await window.__authSession.logoutResult; });
+    if (replacement) {
+      expect(result).toEqual({cancelled:true});
+      await expect(page.getByTestId('owner')).toHaveText('owner');
+    } else {
+      await expect(page.getByRole('button',{name:'Войти в аккаунт'})).toBeVisible();
+      await expect(page.getByTestId('owner')).toHaveCount(0);
+    }
+  });
+}
+
+function token(sessionId, version) {
+  return `header.${Buffer.from(JSON.stringify({session_id:sessionId, iat:version})).toString('base64url')}.fixture`;
+}
+
+test('same-owner notification opt-out arrives in the other tab without refreshing it', async ({page,context}) => {
+  await open(page);
+  await bootstrap(page, 'owner');
+  await expect(page.getByTestId('owner')).toHaveText('owner');
+  const other = await context.newPage();
+  await open(other);
+  await bootstrap(other, 'owner');
+  await expect(other.getByTestId('owner')).toHaveText('owner');
+  await page.evaluate(() => window.__authSession.auth.updateProfile({notificationsEnabled:false}));
+  await expect.poll(() => other.evaluate(() => window.__authSession.auth.currentUser.notificationsEnabled)).toBe(false);
+  await other.close();
+});

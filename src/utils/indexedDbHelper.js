@@ -865,7 +865,8 @@ export async function saveCachedChatList(chats, userId) {
         notifications: c.notifications,
         settings: c.settings,
         members: c.members,
-        unreadCount: c.unreadCount || 0,
+        // Unknown/legacy counts must keep the UI's preview-based fallback.
+        ...(Number.isSafeInteger(c.unread_count) && c.unread_count >= 0 ? { unread_count: c.unread_count } : {}),
         messages: Array.isArray(c.messages)
           ? c.messages.slice(-5).map((m) => ({
               ...m,
@@ -1078,9 +1079,7 @@ async function enforceMediaCacheLru() {
  * Get stats about cached messages and media for Settings UI
  */
 export async function getCacheStorageStats() {
-  if (typeof indexedDB === 'undefined') {
-    return { messageCount: 0, chatCount: 0, mediaCount: 0, mediaBytes: 0 };
-  }
+  if (typeof indexedDB === 'undefined') throw new Error('Хранилище недоступно.');
   try {
     const db = await initOfflineDB();
     const storeNames = [
@@ -1094,21 +1093,22 @@ export async function getCacheStorageStats() {
     }
 
     const tx = db.transaction(storeNames, 'readonly');
+    const committed = transactionComplete(tx);
 
     // 1. Attach listeners immediately so onsuccess handlers fire synchronously
     const msgCountPromise = storeNames.includes(MESSAGES_CACHE_V2_STORE_NAME)
-      ? requestResult(tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME).count()).catch(() => 0)
+      ? requestResult(tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME).count())
       : Promise.resolve(0);
 
     const chatCountPromise = storeNames.includes(CHATS_CACHE_STORE_NAME)
-      ? requestResult(tx.objectStore(CHATS_CACHE_STORE_NAME).count()).catch(() => 0)
+      ? requestResult(tx.objectStore(CHATS_CACHE_STORE_NAME).count())
       : Promise.resolve(0);
 
     // Also inspect chats cache to count preview messages if messages-cache-v2 is empty
     let previewMsgCount = 0;
     let chatsCursorPromise = Promise.resolve();
     if (storeNames.includes(CHATS_CACHE_STORE_NAME)) {
-      chatsCursorPromise = new Promise((resolve) => {
+      chatsCursorPromise = new Promise((resolve, reject) => {
         const req = tx.objectStore(CHATS_CACHE_STORE_NAME).openCursor();
         req.onsuccess = (e) => {
           const cursor = e.target.result;
@@ -1126,7 +1126,7 @@ export async function getCacheStorageStats() {
             resolve();
           }
         };
-        req.onerror = () => resolve();
+        req.onerror = () => reject(req.error);
       });
     }
 
@@ -1135,7 +1135,7 @@ export async function getCacheStorageStats() {
     let mediaCount = 0;
     let mediaPromise = Promise.resolve();
     if (storeNames.includes(MEDIA_CACHE_STORE_NAME)) {
-      mediaPromise = new Promise((resolve) => {
+      mediaPromise = new Promise((resolve, reject) => {
         const cursorReq = tx.objectStore(MEDIA_CACHE_STORE_NAME).openCursor();
         cursorReq.onsuccess = (e) => {
           const cursor = e.target.result;
@@ -1147,7 +1147,7 @@ export async function getCacheStorageStats() {
             resolve();
           }
         };
-        cursorReq.onerror = () => resolve();
+        cursorReq.onerror = () => reject(cursorReq.error);
       });
     }
 
@@ -1155,7 +1155,7 @@ export async function getCacheStorageStats() {
       msgCountPromise,
       chatCountPromise,
       chatsCursorPromise,
-      mediaPromise
+      mediaPromise, committed
     ]);
 
     const totalMessages = (v2Count && v2Count > 0) ? v2Count : previewMsgCount;
@@ -1167,8 +1167,7 @@ export async function getCacheStorageStats() {
       mediaBytes
     };
   } catch (err) {
-    console.warn('Failed to get cache storage stats:', err);
-    return { messageCount: 0, chatCount: 0, mediaCount: 0, mediaBytes: 0 };
+    throw new Error('Не удалось прочитать данные кэша.', { cause: err });
   }
 }
 
@@ -1176,7 +1175,7 @@ export async function getCacheStorageStats() {
  * Clear all message, chat, and media caches without touching auth tokens or E2EE keys
  */
 export async function clearMediaAndMessageCache() {
-  if (typeof indexedDB === 'undefined') return;
+  if (typeof indexedDB === 'undefined') throw new Error('Хранилище недоступно.');
   try {
     const db = await initOfflineDB();
     const tx = db.transaction(
@@ -1189,7 +1188,7 @@ export async function clearMediaAndMessageCache() {
     tx.objectStore(MEDIA_CACHE_STORE_NAME).clear();
     await transactionComplete(tx);
   } catch (err) {
-    console.warn('Failed to clear media and message cache:', err);
+    throw new Error('Не удалось очистить кэш.', { cause: err });
   }
 }
 

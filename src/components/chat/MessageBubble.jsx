@@ -17,7 +17,6 @@ import { normalizeReaction } from '../../utils/reactionUtils';
 import { SingleCheck, DoubleCheck, PendingClock } from './messageStatusIcons';
 import { renderMessageTextWithLinks } from './renderMessageText';
 import { personAvatarFallback } from '../../context/chat/avatarFallback';
-import { useChat } from '../../context/ChatContext';
 import {
   DecryptedImage,
   DecryptedVideoPlayer,
@@ -37,6 +36,10 @@ import { canEditMessage } from '../../utils/messageContent.ts';
 export default function MessageBubble({
   msg,
   timeFormatter,
+  canHover,
+  replyMsg,
+  senderMember,
+  openUserProfile,
   index,
   activeChat,
   currentUser,
@@ -66,7 +69,6 @@ export default function MessageBubble({
   const editable = Boolean(onEdit && canEditMessage(msg, currentUser?.id));
   const forwardable = Boolean(onForward && msg.cryptoVersion !== 2 && !msg.isLocked && !msg.isPending && !msg.isOptimistic && !msg.isFailed && !msg.requiresUpdate);
   const isGroupOther = activeChat?.type === 'group' && !isMe;
-  const replyMsg = msg.replyTo ? activeChat.messages.find(m => m.id === msg.replyTo) : null;
 
   const nextMsg = activeChat.messages[index + 1];
   const prevMsg = activeChat.messages[index - 1];
@@ -115,11 +117,9 @@ export default function MessageBubble({
     msg.text !== 'Изображение'
   );
 
-  const senderMember = activeChat?.members?.find(m => m.id === msg.senderId || m.id === msg.sender_id);
   const senderDisplayName = msg.senderName || senderMember?.name || senderMember?.display_name || 'Участник';
   const senderAvatar = senderMember?.avatar || msg.senderAvatar || '👤';
 
-  const { openUserProfile } = useChat();
 
   const handleSenderClick = useCallback((e) => {
     e.stopPropagation();
@@ -140,7 +140,6 @@ export default function MessageBubble({
   const hoverLeaveTimerRef = useRef(null);
   const drawerRef = useRef(null);
   const [hoverActionsStyle, setHoverActionsStyle] = useState(null);
-  const [canHover, setCanHover] = useState(() => window.matchMedia('(min-width: 769px) and (hover: hover) and (pointer: fine)').matches);
   const [drawerStyle, setDrawerStyle] = useState(null);
   const isReactionOpen = !selectionMode && showMsgActionsId === msg.id;
 
@@ -175,18 +174,7 @@ export default function MessageBubble({
     }, 150);
   }, [msg.id, setHoveredMessageId]);
 
-  useEffect(() => {
-    const query = window.matchMedia('(min-width: 769px) and (hover: hover) and (pointer: fine)');
-    const update = () => {
-      setCanHover(query.matches);
-      if (!query.matches) setHoveredMessageId(previous => previous === msg.id ? null : previous);
-    };
-    query.addEventListener('change', update);
-    return () => {
-      query.removeEventListener('change', update);
-      clearTimeout(hoverLeaveTimerRef.current);
-    };
-  }, [msg.id, setHoveredMessageId]);
+  useEffect(() => () => clearTimeout(hoverLeaveTimerRef.current), []);
 
   const repositionHoverActions = useCallback(() => {
     const bubble = bubbleRef.current;

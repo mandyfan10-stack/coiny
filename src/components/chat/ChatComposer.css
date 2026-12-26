@@ -28,3 +28,7 @@
   .chat-footer-input .recording-panel { order: 1; }
   .chat-footer-input .reply-indicator-bar { margin-inline-start: 8px; }
 }
+
+.recording-saved-take { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .5rem; }
+.recording-saved-take [role="status"] { flex-basis: 100%; }
+.recording-saved-take button, .recording-saved-take a { color: var(--accent-color); padding: .5rem; }

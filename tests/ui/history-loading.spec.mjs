@@ -9,6 +9,8 @@ async function openChat(page, id = 'a') {
   await page.route('https://fonts.googleapis.com/**', route => route.abort());
   await page.route('https://fonts.gstatic.com/**', route => route.abort());
   await page.goto(fixture);
+  // Vite's load event can precede React's first commit, particularly in WebKit.
+  await page.waitForFunction(() => typeof window.__messengerTest?.select === 'function');
   await page.evaluate(id => window.__messengerTest.select(id), id);
   await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(2);
 }
@@ -167,8 +169,36 @@ test('older pagination uses the server cursor even when cached history starts ea
   await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
   expect(await page.evaluate(() => window.__messengerTest.requests[2].cursor)).toEqual({ id: '0100', timestamp });
   await complete(page, 'network', 'a', [row(90), row(91)]);
-  await expect.poll(async () => (await state(page)).chats[0].messages.length).toBe(103);
-  expect((await state(page)).chats[0].messages.slice(0, 3).map(row => row.id)).toEqual(['0030', '0090', '0091']);
+  // The short reply covers everything before 0100: cached 0030 was deleted offline.
+  await expect.poll(async () => (await state(page)).chats[0].messages.length).toBe(102);
+  expect((await state(page)).chats[0].messages.slice(0, 3).map(row => row.id)).toEqual(['0090', '0091', '0100']);
+  await expect.poll(() => page.evaluate(async () => {
+    const { cache } = window.__messengerTest;
+    const [v2, legacy] = await Promise.all([cache.read(), cache.legacy()]);
+    return [v2.some(m => m.id === '0030'), legacy.some(m => m.id === '0030')];
+  })).toEqual([false, false]);
+});
+
+test('an older server page invalidates a held opening cache read after offline deletion', async ({ page }) => {
+  await openChat(page);
+  const old = message('ghost', 'Удалили, пока устройство было офлайн', 0);
+  const live = message('new-live', 'Появилось во время запроса', 1);
+  // A previous sidebar visit knows the row; the active disk hydration still holds it.
+  await page.evaluate(row => window.__messengerTest.replaceMessages('a', [row]), old);
+  await complete(page, 'network', 'a', Array.from({ length: 100 }, (_, i) => message('recent-' + i, 'Новое ' + i, i + 10)));
+  await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+  await page.evaluate(() => { void window.__messengerTest.older('a'); });
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests.length)).toBe(3);
+  await page.evaluate(row => {
+    const f = window.__messengerTest;
+    f.replaceMessages('a', [row, ...f.state.chats[0].messages]);
+  }, live);
+  await complete(page, 'network', 'a', []);
+  await expect(page.locator('[data-message-id="ghost"]')).toHaveCount(0);
+  await complete(page, 'cache', 'a', [old]);
+  await expect(page.locator('[data-message-id="new-live"]')).toBeAttached();
+  await expect(page.locator('[data-message-id="ghost"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => (await window.__messengerTest.cache.read()).some(m => m.id === 'ghost'))).toBe(false);
 });
 
 test('offline cache pages do not move the server cursor or prevent retry after reconnecting', async ({ page, context }) => {

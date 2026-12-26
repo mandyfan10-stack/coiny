@@ -117,3 +117,9 @@ test('schema-qualified pgTAP assertions use unambiguous descriptions', () => {
   assert.equal((e2eeSecuritySql.match(/has_table\('public',/g) || []).length, 8);
   assert.equal((e2eeSecuritySql.match(/has_column\('public',\s*'messages'/g) || []).length, 3);
 });
+
+test('mock CI exercises the installed service worker after browser installation', () => {
+  const job=workflow.slice(workflow.indexOf('  mock-ui-e2e:'),workflow.indexOf('  supabase:'));
+  const installed=job.indexOf('npx playwright install --with-deps chromium webkit');
+  assert.ok(installed >= 0 && job.indexOf('run: node tests/pwa/offline.mjs') > installed);
+});

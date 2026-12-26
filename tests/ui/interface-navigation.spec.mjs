@@ -436,3 +436,69 @@ test('a story published in the local demo closes with Android Back at the app ro
   await expect(viewer).toHaveCount(0);
   expect(await back(page)).toBe(false);
 });
+
+async function isolateGroupRegression(context) {
+  const local = url => ['localhost', '127.0.0.1'].includes(new URL(url).hostname);
+  await context.route(/^https?:/, route => local(route.request().url()) ? route.continue() : route.abort());
+  await context.routeWebSocket(/^wss?:/, route => { if (local(route.url())) route.connectToServer(); else route.close(); });
+}
+
+test('different pending group settings merge and delayed leave never closes another chat', async ({ page, context }) => {
+  await isolateGroupRegression(context);
+  await ready(page, '?surface=group-preferences');
+  await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    window.__saveGroup = [];
+    dataService.updateChatSettings = (_id, field, value) => new Promise(resolve => {
+      window.__saveGroup.push(() => resolve({ [field]: value }));
+    });
+    dataService.deleteChat = () => new Promise(resolve => { window.__finishGroupLeave = resolve; });
+    window.__interfaceTest.setChats(old => old.map(c => c.id === 'design'
+      ? { ...c, createdBy: 'preview-self', settings: { ...c.settings, only_admins_can_post: false, allow_media: true } }
+      : c));
+    window.__interfaceTest.openInfo();
+  });
+  const panel = page.locator('aside.chat-info.open');
+  // Exercise native DOM activation here: the race is independent of panel
+  // scrolling, which is covered by the other pointer/navigation tests.
+  await panel.getByRole('button', { name: 'Настройки', exact: true }).evaluate(button => button.click());
+  const post = page.getByRole('switch', { name: 'Только администраторы могут писать' });
+  const media = page.getByRole('switch', { name: 'Разрешить отправку медиа' });
+  await post.evaluate(input => input.click());
+  await expect(post).toBeDisabled();
+  await media.evaluate(input => input.click());
+  await expect(media).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => window.__saveGroup.length)).toBe(1);
+  await page.evaluate(() => window.__saveGroup.shift()());
+  await expect.poll(() => page.evaluate(() => window.__saveGroup.length)).toBe(1);
+  await page.evaluate(() => window.__saveGroup.shift()());
+  await expect(post).toBeChecked();
+  await expect(media).not.toBeChecked();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Удалить группу' }).evaluate(button => button.click());
+  await expect.poll(() => page.evaluate(() => typeof window.__finishGroupLeave)).toBe('function');
+  await page.evaluate(() => { window.__interfaceTest.select('team'); window.__interfaceTest.openInfo(); });
+  await expect(page.locator('.chat-header-title')).toHaveText('Команда Coiny');
+  await page.evaluate(() => window.__finishGroupLeave());
+  await expect(page.locator('[data-chat-id="design"]')).toHaveCount(0);
+  await expect(page.locator('.chat-header-title')).toHaveText('Команда Coiny');
+  await expect(panel).toBeVisible();
+});
+
+test('sidebar distinguishes failed global search from an empty result and retries unchanged term', async ({ page, context }) => {
+  await isolateGroupRegression(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page, '?list');
+  await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    let calls = 0;
+    dataService.searchProfiles = async () => { if (!calls++) throw Error('fixture:offline'); return []; };
+  });
+  await page.getByRole('button', { name: 'Поиск чатов', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Поиск чатов и сообщений' }).fill('alex');
+  await expect(page.getByRole('alert')).toHaveText('Не удалось выполнить поиск.');
+  await expect(page.getByText('Пользователи не найдены', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Повторить поиск' }).click();
+  await expect(page.getByText('Пользователи не найдены', { exact: true })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Поиск чатов и сообщений' })).toHaveValue('alex');
+});

@@ -370,6 +370,9 @@ jobs:
 
   deploy:
     name: Deploy GitHub Pages
+    concurrency:
+      group: coiny-production-pages-promotion
+      cancel-in-progress: false
     needs:
       - production-web
       - android

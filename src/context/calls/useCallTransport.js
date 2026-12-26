@@ -6,6 +6,7 @@ import { secureCallChannel } from './secureCallChannel';
 import { createCallPeerSession } from './callPeerSession';
 import { createCallQualitySampler } from './callQuality';
 import { CALL_AUDIO_CONSTRAINTS } from './voiceEnhancement';
+import { createCallMicrophone } from './callMicrophone';
 import { startAudioAnalyzer } from './audioAnalyzer';
 import { attachRemoteAudioElement } from './mediaTrackHelpers';
 
@@ -16,6 +17,7 @@ export const MEDIA_SUBSCRIPTION_TIMEOUT_MS = 12_000;
 export function useCallTransport(options) {
   const latest = useRef(options);
   latest.current = options;
+  const microphoneRetryRef = useRef(null);
   const reconcileMembershipRef = useRef(null);
   const membersKey = JSON.stringify((options.callChatRef.current?.members || []).map(member => member.id).sort());
   const { status, callId, transportAttempt, userId, teardownMedia, endCallLocally } = options;
@@ -197,6 +199,7 @@ export function useCallTransport(options) {
       if (group) { refs.pcsRef.current[id] = pc; ensureParticipant(id); }
       else refs.pcRef.current = pc;
       const peerLive = () => live() && (!group || (isMember(id) && refs.pcsRef.current[id] === pc));
+      let remoteAudioTrack = null;
       let remoteVideo = null;
       let remoteVideoTrack = null;
       let remoteVideoKind = 'camera';
@@ -259,22 +262,30 @@ export function useCallTransport(options) {
         if (!peerLive()) return;
         const track = event.track;
         if (track.kind === 'audio') {
+          remoteAudioTrack = track;
           const stream = new MediaStream([track]);
           const key = group ? id : 'remote';
           const element = attachRemoteAudioElement(`webrtc-audio-${id}-${track.id}`, stream);
           element.dataset.callPeer = id;
           refs.audioAnalyzersRef.current[key]?.stop();
           refs.audioAnalyzersRef.current[key] = startAudioAnalyzer(stream, speaking => {
-            if (!peerLive()) return;
+            if (!peerLive() || remoteAudioTrack !== track) return;
             if (group) participants(previous => previous.map(item => item.id === id ? { ...item, speaking } : item));
             else setCall(previous => previous.isRemoteSpeaking === speaking ? previous : { ...previous, isRemoteSpeaking: speaking });
           });
           track.onended = () => {
-            element.srcObject = null;
-            element.remove();
-            if (!peerLive()) return;
+            // A rejoined peer may reuse the track ID and hence the same DOM
+            // element. The ending stream only owns its own playback binding.
+            if (element.srcObject === stream) {
+              element.srcObject = null;
+              element.remove();
+            }
+            if (!peerLive() || remoteAudioTrack !== track) return;
+            remoteAudioTrack = null;
             refs.audioAnalyzersRef.current[key]?.stop();
             delete refs.audioAnalyzersRef.current[key];
+            if (group) participants(previous => previous.map(item => item.id === id ? { ...item, speaking: false } : item));
+            else setCall(previous => ({ ...previous, isRemoteSpeaking: false }));
           };
         } else if (track.kind === 'video') {
           remoteVideo = event.streams[0] || new MediaStream([track]);
@@ -318,6 +329,43 @@ export function useCallTransport(options) {
       else if (retries > 0) delay(() => { void publishGroupPresence(revision, retries - 1); }, 1_500);
       else refs.setMediaError(warning);
     };
+    const analyzeLocal = stream => {
+      refs.audioAnalyzersRef.current.local?.stop();
+      refs.audioAnalyzersRef.current.local = startAudioAnalyzer(stream, speaking => {
+        setCall(previous => previous.isLocalSpeaking === speaking ? previous : { ...previous, isLocalSpeaking: speaking });
+        participants(previous => previous.map(item => item.id === selfId ? { ...item, speaking } : item));
+      });
+    };
+    const micWarning = 'Микрофон отключён. Подключите устройство и нажмите «Восстановить микрофон».';
+    const micRetryWarning = 'Не удалось восстановить микрофон. Проверьте устройство и разрешите доступ.';
+    const microphone = createCallMicrophone({
+      isCurrent: () => live() && refs.callStateRef.current.status === 'connected'
+        && refs.callStateRef.current.callId === callId && refs.localStreamRef.current === localStream,
+      getPeers: () => group ? Object.values(refs.pcsRef.current) : [refs.pcRef.current].filter(Boolean),
+      capture: () => navigator.mediaDevices.getUserMedia({ audio: CALL_AUDIO_CONSTRAINTS }),
+      beforeReplace: () => latest.current.waitForVoicePipeline?.(),
+      muted: () => refs.callStateRef.current.muted,
+      onLost: () => {
+        refs.audioAnalyzersRef.current.local?.stop();
+        delete refs.audioAnalyzersRef.current.local;
+        setCall(previous => ({ ...previous, microphoneUnavailable: true, isLocalSpeaking: false }));
+        participants(previous => previous.map(item => item.id === selfId ? { ...item, speaking: false } : item));
+        refs.setMediaError(micWarning);
+      },
+      onBusy: busy => setCall(previous => ({ ...previous, microphoneRecovering: busy })),
+      onReady: stream => {
+        const old = localStream;
+        localStream = stream;
+        refs.localStreamRef.current = stream;
+        latest.current.releaseRetiredVoicePipeline?.();
+        old?.getTracks().forEach(t => t.stop());
+        setCall(previous => ({ ...previous, microphoneUnavailable: false }));
+        analyzeLocal(stream);
+        refs.setMediaError(previous => previous === micWarning || previous === micRetryWarning ? null : previous);
+      },
+      onFailed: () => refs.setMediaError(micRetryWarning)
+    });
+    microphoneRetryRef.current = microphone.retry;
     const initialize = async () => {
       let captured = null;
       let mediaReady = false;
@@ -346,10 +394,11 @@ export function useCallTransport(options) {
             muted: refs.callStateRef.current.muted, speaking: false, videoStream: null
           }]);
         }
-        refs.audioAnalyzersRef.current.local = startAudioAnalyzer(localStream, speaking => {
-          setCall(previous => previous.isLocalSpeaking === speaking ? previous : { ...previous, isLocalSpeaking: speaking });
-          participants(previous => previous.map(item => item.id === selfId ? { ...item, speaking } : item));
-        });
+        setCall(previous => previous.microphoneUnavailable || previous.microphoneRecovering
+          ? { ...previous, microphoneUnavailable: false, microphoneRecovering: false } : previous);
+        analyzeLocal(localStream);
+        // Keep watching the physical track, even while the DSP pipeline sends a processed one.
+        microphone.bind(localStream.getAudioTracks().find(t => t.readyState === 'live'));
         if (!dataService.isLive()) { setCall(previous => ({ ...previous, webrtcState: 'connected' })); return; }
         channel = secureCallChannel(supabase.channel(`call:chat:${chat.id}:media`, {
           config: { private: true, broadcast: { ack: true }, ...(group ? { presence: { key: selfId } } : {}) }
@@ -462,6 +511,8 @@ export function useCallTransport(options) {
     window.addEventListener('online', wake);
     return () => {
       active = false;
+      microphone.dispose();
+      if (microphoneRetryRef.current === microphone.retry) microphoneRetryRef.current = null;
       if (reconcileMembershipRef.current === reconcileMembership) reconcileMembershipRef.current = null;
       window.removeEventListener('online', wake);
       for (const timer of timers) { clearTimeout(timer); clearInterval(timer); }
@@ -476,4 +527,5 @@ export function useCallTransport(options) {
   useEffect(() => {
     reconcileMembershipRef.current?.();
   }, [membersKey, status, callId, userId]);
+  return () => microphoneRetryRef.current?.();
 }

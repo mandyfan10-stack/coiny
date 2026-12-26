@@ -114,6 +114,7 @@ function MainLayout() {
     activeChatId,
     setActiveChatId,
     chats,
+    fetchChats,
     createChat,
     joinChatByInvite,
     openSavedMessages,
@@ -123,7 +124,7 @@ function MainLayout() {
   const [showUpdate, setShowUpdate] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState(null);
 
-  useNotificationNavigation({ currentUser, chats, setActiveChatId });
+  useNotificationNavigation({ currentUser, chats, setActiveChatId, fetchChats });
   useWebPushSync(currentUser);
 
   const inviteState = useInviteHandler({

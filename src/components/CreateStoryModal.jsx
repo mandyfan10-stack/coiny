@@ -28,6 +28,7 @@ export default function CreateStoryModal() {
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
   const [caption, setCaption] = useState('');
+  const [captionLocked, setCaptionLocked] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [facingMode, setFacingMode] = useState('user');
   const [cameraActive, setCameraActive] = useState(false);
@@ -40,6 +41,7 @@ export default function CreateStoryModal() {
   const fileInputRef = useRef(null);
   const cameraGeneration = useRef(0);
   const draftGeneration = useRef(0);
+  const publication = useRef(null);
   const flashTimerRef = useRef(null);
   const ownerId = currentUser?.id;
   const studioScope = useRef({ ownerId, open: isCreateStoryOpen });
@@ -57,6 +59,7 @@ export default function CreateStoryModal() {
 
   useEffect(() => {
     const invalidateDraft = () => {
+      publication.current = null;
       draftGeneration.current++;
       clearTimeout(flashTimerRef.current);
     };
@@ -65,6 +68,7 @@ export default function CreateStoryModal() {
     setCaption('');
     setMode('camera');
     setIsSubmitting(false);
+    setCaptionLocked(false);
     setIsFlashActive(false);
     setDragActive(false);
     return invalidateDraft;
@@ -165,6 +169,9 @@ export default function CreateStoryModal() {
       return;
     }
     draftGeneration.current++;
+    publication.current = null;
+    setIsSubmitting(false);
+    setCaptionLocked(false);
     setImageFile(file);
     stopCamera();
     setMode('editor');
@@ -172,6 +179,9 @@ export default function CreateStoryModal() {
 
   const handleRetake = () => {
     draftGeneration.current++;
+    publication.current = null;
+    setIsSubmitting(false);
+    setCaptionLocked(false);
     setImageFile(null);
     setCaption('');
     setMode('camera');
@@ -218,18 +228,36 @@ export default function CreateStoryModal() {
 
     const scope = studioScope.current;
     const generation = draftGeneration.current;
+    // Claim this draft synchronously: click, Enter and form submission can race.
+    if (publication.current?.generation !== generation || publication.current?.scope !== scope) {
+      publication.current = { generation, scope, id: crypto.randomUUID(), busy: false, media: null, caption: caption.trim() };
+    }
+    const attempt = publication.current;
+    if (attempt.busy) return;
+    attempt.busy = true;
     const isCurrent = () => studioScope.current === scope && draftGeneration.current === generation;
     setIsSubmitting(true);
+    setCaptionLocked(true);
     triggerHaptic(18);
     try {
-      const mediaUrl = await uploadImageToSupabase(imageFile);
+      const mediaUrl = attempt.media ?? await uploadImageToSupabase(imageFile);
       if (!isCurrent()) return;
-      const story = await publishStory(mediaUrl, caption.trim());
+      attempt.media = mediaUrl;
+      const story = await publishStory(mediaUrl, attempt.caption, attempt.id);
       if (story && isCurrent()) handleClose();
     } catch (err) {
       console.error(err);
-      if (isCurrent()) alert(`Ошибка при публикации истории: ${err.message || err}`);
+      if (isCurrent()) {
+        // Only a failure before publication is known not to have committed.
+        // Once sent, retry the same immutable payload to reconcile a lost reply.
+        if (!attempt.media) {
+          publication.current = null;
+          setCaptionLocked(false);
+        }
+        alert(`Ошибка при публикации истории: ${err.message || err}${attempt.media ? '\nПовторите отправку, чтобы проверить публикацию с исходной подписью.' : ''}`);
+      }
     } finally {
+      attempt.busy = false;
       if (isCurrent()) setIsSubmitting(false);
     }
   };
@@ -400,6 +428,7 @@ export default function CreateStoryModal() {
                     key={emoji}
                     type="button"
                     className="story-quick-emoji-btn"
+                    disabled={captionLocked}
                     onClick={() => setCaption((prev) => `${prev} ${emoji}`.trim())}
                   >
                     {emoji}
@@ -414,6 +443,7 @@ export default function CreateStoryModal() {
                   className="story-caption-input"
                   placeholder="Добавить подпись..."
                   value={caption}
+                  readOnly={captionLocked}
                   maxLength={150}
                   onChange={(e) => setCaption(e.target.value)}
                   onKeyDown={(e) => {

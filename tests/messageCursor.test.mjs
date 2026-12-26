@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareMessages, getMessageCursor } from '../src/utils/messageCursor.ts';
-import { createHistorySnapshot, retainCachedMessage } from '../src/utils/messageHistory.js';
+import { createHistorySnapshot, retainCachedMessage, staleArchiveIds } from '../src/utils/messageHistory.js';
 import { normalizeCachedMessage, denormalizeCachedMessage } from '../src/utils/indexedDbHelper.js';
 
 const timestamp = '2026-10-06T12:00:00.123456+00:00';
@@ -39,4 +39,22 @@ test('a full page verifies only its covered (time, ID) range', () => {
   assert.equal(retainCachedMessage(message('missing'), snapshot), false);
   assert.equal(retainCachedMessage(message('a', '2026-10-06T12:00:00.123457Z'), snapshot), false);
   assert.equal(snapshot.hasMore, true);
+});
+
+test('archive replacement is bounded by the raw cursor and protects edits, new confirmations and local outbox', () => {
+  const row = (id, flags = {}) => ({ id, timestamp: '2026-10-06T12:00:00.123456Z', ...flags });
+  const rows = ['a','b','c','d','e','f','g','h','i','j','k','l'].map(id => row(id));
+  rows[5].isFailed = true;
+  rows[6].isPending = true;
+  rows[7].isOptimistic = true;
+  const baseline = new Map(rows.map(m => [m.id, m]));
+  const current = [...rows, row('dd')];
+  current[4] = { ...current[4], reactions: ['new'] };
+  const page = [rows[1], rows[3]];
+  assert.deepEqual([...staleArchiveIds(current, baseline, page, row('k'), 2)], ['c','i','j']);
+  const prunedIds = staleArchiveIds(current, baseline, page, row('k'), 30);
+  assert.deepEqual([...prunedIds], ['a','c','i','j']);
+  assert.equal(retainCachedMessage(rows[0], { prunedIds }), false);
+  assert.equal(retainCachedMessage(row('a', { isPending: true }), { prunedIds }), true);
+  assert.equal(retainCachedMessage(row('bb'), { prunedIds }), true);
 });

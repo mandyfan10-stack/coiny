@@ -15,6 +15,8 @@ export default function ForwardMessageDialog({ sourceChat, messages, currentUser
   const [sent, setSent] = useState(new Set());
   const dialogRef = useRef(null);
   const progress = useRef(new Set());
+  const recipientRevision = useRef(0);
+  useEffect(() => () => { recipientRevision.current++; }, []);
   const owner = useRef(currentUser?.id);
   const ownerLive = useRef(currentUser?.id);
   ownerLive.current = currentUser?.id;
@@ -48,11 +50,13 @@ export default function ForwardMessageDialog({ sourceChat, messages, currentUser
       && (chat.type === 'personal' || !messages.some(message => message.media) || chat.settings?.allow_media !== false || admin)
       && chat.name?.toLocaleLowerCase().includes(query.toLocaleLowerCase());
   });
+  const selectedRecipient = eligible.find(chat => chat.id === targetId);
   const submit = async () => {
-    if (!targetId || busyRef.current) return;
+    if (!selectedRecipient || busyRef.current || ownerLive.current !== owner.current) return;
+    recipientRevision.current++;
     busyRef.current = true; setBusy(true); setError('');
     try {
-      await forwardMessages(sourceChat.id, targetId, messages.filter(message => !progress.current.has(message.id)),
+      await forwardMessages(sourceChat.id, selectedRecipient.id, messages.filter(message => !progress.current.has(message.id)),
         progress.current.has(null) ? '' : comment, id => { progress.current.add(id); setSent(new Set(progress.current)); });
       if (ownerLive.current === owner.current) onClose();
     } catch (failure) { setError(failure.message || 'Не удалось переслать сообщения.'); }
@@ -62,23 +66,29 @@ export default function ForwardMessageDialog({ sourceChat, messages, currentUser
     <section ref={dialogRef} className="forward-dialog" role="dialog" aria-modal="true" aria-label="Переслать сообщения" aria-busy={busy}>
       <header><h2>Переслать {messages.length > 1 ? `сообщения · ${messages.length}` : 'сообщение'}</h2>
         <button type="button" aria-label="Закрыть пересылку" disabled={busy} onClick={onClose}><X size={22}/></button></header>
-      <label className="forward-search"><Search size={18}/><input aria-label="Найти чат для пересылки" placeholder="Поиск" value={query} disabled={busy || sent.size > 0} onChange={event => setQuery(event.target.value)}/></label>
+      <label className="forward-search"><Search size={18}/><input aria-label="Найти чат для пересылки" placeholder="Поиск" value={query} disabled={busy || sent.size > 0} onChange={event => { recipientRevision.current++; setQuery(event.target.value); setTargetId(null); }}/></label>
       <div className="forward-chat-list" role="listbox" aria-label="Получатель">
         {eligible.map(chat => <button type="button" role="option" aria-selected={chat.id === targetId} key={chat.id}
-          disabled={busy || sent.size > 0 && chat.id !== targetId} onClick={() => setTargetId(chat.id)}>
+          disabled={busy || sent.size > 0 && chat.id !== targetId} onClick={() => { recipientRevision.current++; setTargetId(chat.id); }}>
           <span className="forward-chat-avatar" aria-hidden="true">{isSavedMessagesChat(chat, currentUser.id) ? '★' : chat.name?.slice(0, 1)}</span>
           <span>{isSavedMessagesChat(chat, currentUser.id) ? 'Избранное' : chat.name}</span>
         </button>)}
         {!eligible.length && <p className="message-operation-hint">Подходящие чаты не найдены</p>}
       </div>
       {!chats.some(chat => isSavedMessagesChat(chat, currentUser.id)) && openSavedMessages && <button type="button" className="forward-saved" disabled={busy || sent.size > 0} onClick={async () => {
-        try { const chat = await openSavedMessages({ activate: false }); if (!chat) throw new Error('Saved messages unavailable'); setTargetId(chat.id); }
-        catch { setError('Не удалось открыть Избранное.'); }
+        const revision = ++recipientRevision.current;
+        const isCurrent = () => revision === recipientRevision.current && owner.current === ownerLive.current;
+        try {
+          const chat = await openSavedMessages({ activate: false });
+          if (!isCurrent()) return;
+          if (!chat) throw new Error('Saved messages unavailable');
+          setQuery(''); setTargetId(chat.id);
+        } catch { if (isCurrent()) setError('Не удалось открыть Избранное.'); }
       }}>Добавить «Избранное»</button>}
       <footer><textarea aria-label="Комментарий к пересылке" placeholder="Добавить комментарий…" value={comment} disabled={busy || sent.has(null)} onChange={event => setComment(event.target.value)} rows={2}/>
         {error && <p role="alert" className="message-operation-error">{error}</p>}
         {sent.size > 0 && <p role="status">Уже отправлено: {messages.filter(message => sent.has(message.id)).length} из {messages.length}</p>}
-        <button type="button" className="forward-send" disabled={!targetId || busy} onClick={submit}><Send size={18}/>{busy ? 'Пересылаем…' : error ? 'Продолжить пересылку' : 'Отправить'}</button>
+        <button type="button" className="forward-send" disabled={!selectedRecipient || busy} onClick={submit}><Send size={18}/>{busy ? 'Пересылаем…' : error ? 'Продолжить пересылку' : 'Отправить'}</button>
       </footer>
     </section>
   </div>, document.body);

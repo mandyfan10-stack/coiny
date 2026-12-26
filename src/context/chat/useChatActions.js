@@ -223,17 +223,16 @@ export function useChatActions({
     if (!chatToDelete) return false;
     try {
       await dataService.deleteChat(currentUser.id, chatId, chatToDelete.type, chatToDelete.createdBy);
+      if (!isCurrentSession()) return false;
       setChats((prev) => prev.filter((c) => c.id !== chatId));
-      if (activeChatId === chatId) {
-        setActiveChatId(null);
-      }
+      setActiveChatId((active) => active === chatId ? null : active);
       return true;
     } catch (e) {
       console.error(e);
-      alert(`Не удалось удалить чат: ${e.message}`);
+      if (isCurrentSession()) alert(`Не удалось удалить чат: ${e.message}`);
       return false;
     }
-  }, [currentUser, chats, activeChatId, setChats, setActiveChatId]);
+  }, [currentUser, chats, isCurrentSession, setChats, setActiveChatId]);
 
   const clearChatMessages = useCallback(async (chatId) => {
     try {
@@ -619,17 +618,30 @@ export function useChatActions({
     }
   }, [currentUser, setChats]);
 
-  const updateChatSettings = useCallback(async (chatId, newSettings) => {
-    if (!currentUser || !chatId) return false;
-    try {
-      await dataService.updateChatSettings(chatId, newSettings);
-      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, settings: newSettings } : c)));
-      return true;
-    } catch (e) {
-      console.error(e);
-      return false;
-    }
-  }, [currentUser, setChats]);
+  const settingsQueueRef = useRef(new Map());
+  const updateChatSettings = useCallback(async (chatId, field, checked) => {
+    if (!currentUser || !chatId || !isCurrentSession()) return false;
+    const queue = settingsQueueRef.current;
+    const previous = queue.get(chatId);
+    const operation = (async () => {
+      if (previous?.session === session) await previous.operation;
+      if (!isCurrentSession()) return false;
+      try {
+        const saved = await dataService.updateChatSettings(chatId, field, checked, isCurrentSession);
+        if (!saved || !isCurrentSession()) return false;
+        setChats((prev) => prev.map((c) => c.id === chatId
+          ? { ...c, settings: { ...c.settings, ...saved } } : c));
+        return true;
+      } catch (e) {
+        console.error('Group preference not saved:', e);
+        return false;
+      }
+    })();
+    const entry = { session, operation };
+    queue.set(chatId, entry);
+    try { return await operation; }
+    finally { if (queue.get(chatId) === entry) queue.delete(chatId); }
+  }, [currentUser, isCurrentSession, session, setChats]);
 
   const toggleMemberRole = useCallback(async (chatId, profileId, currentRole) => {
     if (!currentUser || !chatId || !profileId) return false;

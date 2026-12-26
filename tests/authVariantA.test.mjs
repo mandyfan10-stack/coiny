@@ -52,7 +52,10 @@ test('Variant A: Compact demo quick-login button under submit button', () => {
   assert.match(authScreen, /auth-demo-compact-section/);
   assert.match(authScreen, /auth-demo-quick-btn/);
   assert.match(authScreen, /handleDemoLogin/);
-  assert.match(authScreen, /alex_dev/);
+  assert.match(authScreen, /const canUseLocalDemo = isMockMode && !isSupabaseConfigured && \(!import\.meta\.env\.PROD \|\| allowMockInProduction\)/);
+  assert.match(authScreen, /if \(!canUseLocalDemo \|\| loading\) return/);
+  assert.match(authScreen, /canUseLocalDemo && \(/);
+  assert.match(authScreen, /crypto\.randomUUID\(\)/);
 
   // Verifies the demo button appears AFTER the submit button in the JSX structure
   const submitIndex = authScreen.indexOf('auth-submit-btn');

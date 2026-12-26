@@ -109,7 +109,9 @@ test('useChatLoader implements instant 0ms chat list startup and SWR message hyd
   assert.match(useChatLoaderCode, /saveCachedChatList\(updatedChats,\s*currentUserId\)/);
   assert.match(useChatLoaderCode, /readCachedMessages\s*=\s*getCachedMessagesForChat/);
   assert.match(useChatLoaderCode, /readCachedMessages\(activeChatId,\s*currentUserId\)/);
-  assert.match(useChatLoaderCode, /saveCachedMessagesBatch\(chatId,\s*finalMessages,\s*currentUserId\)/);
+  assert.match(useChatLoaderCode, /saveCachedMessagesBatch\(chatId,\s*finalMessages,\s*currentUserId,\s*snapshot\)/);
+  assert.match(useChatLoaderCode, /staleArchiveIds\(currentMessages,\s*baseline,\s*decrypted,\s*oldestCursor,\s*30\)/);
+  assert.match(useChatLoaderCode, /saveCachedMessagesBatch\(chatId,\s*finalMessages,\s*currentUserId,\s*prunedIds\.size \? \{ prunedIds \} : null\)/);
   assert.match(useChatLoaderCode, /isSyncing/);
 });
 

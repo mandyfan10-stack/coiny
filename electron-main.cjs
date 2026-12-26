@@ -191,19 +191,14 @@ function configureSessionSecurity(window) {
 
 function configureNavigationSecurity(window) {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
-  window.webContents.on('will-navigate', (event, navigationDetails) => {
-    const navigationUrl = typeof navigationDetails === 'string'
-      ? navigationDetails
-      : navigationDetails?.url;
-    if (!isTrustedAppUrl(navigationUrl)) event.preventDefault();
-  });
-
-  window.webContents.on('will-frame-navigate', (event, navigationDetails) => {
-    const navigationUrl = typeof navigationDetails === 'string'
-      ? navigationDetails
-      : navigationDetails?.url;
-    if (!isTrustedAppUrl(navigationUrl)) event.preventDefault();
-  });
+  // Electron 43 sends the details on the event itself. Older versions can
+  // pass a URL or a details object as a second argument. Fail closed if absent.
+  const guardNavigation = (event, legacyDetails) => {
+    const url = event.url ?? (typeof legacyDetails === 'string' ? legacyDetails : legacyDetails?.url);
+    if (!isTrustedAppUrl(url)) event.preventDefault();
+  };
+  window.webContents.on('will-navigate', guardNavigation);
+  window.webContents.on('will-frame-navigate', guardNavigation);
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {

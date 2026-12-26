@@ -5,11 +5,18 @@ import AuthScreen from '../../src/components/AuthScreen';
 import AuthSessionStatus from '../../src/components/AuthSessionStatus';
 import { dataService } from '../../src/services/dataLayer';
 import { supabase } from '../../src/supabaseClient';
+import { webPushService } from '../../src/services/webPushService.ts';
 import '../../src/index.css';
 
 // Deterministic SDK boundary for session event ordering; actual providers and UI.
 const fixture = { bootstraps: [], profiles: [], mode: 'success' };
 window.__authSession = fixture;
+webPushService.disable = async () => {
+  if (fixture.holdDisable) {
+    fixture.holdDisable = false;
+    await new Promise(resolve => { fixture.releaseDisable = resolve; });
+  }
+};
 dataService.isLive = () => true;
 supabase.auth.getSession = () => new Promise(resolve => fixture.bootstraps.push(resolve));
 supabase.auth.onAuthStateChange = callback => {

@@ -3,7 +3,7 @@ import IconButton from './ui/IconButton';
 import './AuthScreen.css';
 import React, { useState, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { isSupabaseConfigured, authStorage } from '../supabaseClient';
+import { isSupabaseConfigured, isMockMode, allowMockInProduction, authStorage } from '../supabaseClient';
 import { getPendingInvite } from '../utils/inviteLink';
 import coinyLogo from '../assets/logo.png';
 import {
@@ -20,6 +20,10 @@ import {
   CheckCircle2,
   ArrowUp
 } from 'lucide-react';
+
+// The normal production deployment (even with ?mock=1) never exposes a guest
+// entry. Only development and explicitly built, offline demo bundles may do so.
+const canUseLocalDemo = isMockMode && !isSupabaseConfigured && (!import.meta.env.PROD || allowMockInProduction);
 
 export default function AuthScreen() {
   const { signInWithIdentifier, signUpWithUsername, resetPasswordForEmail } = useAuth();
@@ -50,7 +54,7 @@ export default function AuthScreen() {
 
     const identifier = resetIdentifier.trim();
     if (!identifier) {
-      setErrorMsg('Пожалуйста, укажите email или никнейм.');
+      setErrorMsg(isSupabaseConfigured ? 'Укажите email, привязанный к аккаунту.' : 'Укажите email или никнейм.');
       return;
     }
 
@@ -138,14 +142,15 @@ export default function AuthScreen() {
   };
 
   const handleDemoLogin = async () => {
-    if (loading) return;
-    setLoginIdentifier('alex_dev');
-    setPassword('123456');
+    if (!canUseLocalDemo || loading) return;
     setIsLogin(true);
     setLoading(true);
     setErrorMsg('');
     try {
-      const { error } = await signInWithIdentifier('alex_dev', '123456', { rememberMe });
+      // The offline demo service creates an isolated local guest on first login.
+      // No shared account, hardcoded password, or live authentication request.
+      const id = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
+      const { error } = await signInWithIdentifier(`guest_${id}`, crypto.randomUUID(), { rememberMe });
       if (error) setErrorMsg(error.message);
     } catch (err) {
       console.error(err);
@@ -300,7 +305,7 @@ export default function AuthScreen() {
                       <input
                         id={isLogin ? 'loginIdentifier' : 'username'}
                         type="text"
-                        placeholder={isLogin ? 'alex_dev или user@domain.com' : 'alex_dev'}
+                        placeholder={isLogin ? 'никнейм или user@domain.com' : 'ваш_никнейм'}
                         value={isLogin ? loginIdentifier : username}
                         onChange={(e) => (isLogin ? setLoginIdentifier(e.target.value) : setUsername(e.target.value))}
                         disabled={loading}
@@ -456,7 +461,7 @@ export default function AuthScreen() {
                   </Button>
 
                   {/* Compact Demo Mode Button positioned below main submit button */}
-                  {!isSupabaseConfigured && (
+                  {canUseLocalDemo && (
                     <div className="auth-demo-compact-section">
                       <Button variant="quiet"
                         type="button"
@@ -466,7 +471,7 @@ export default function AuthScreen() {
                         title="Вход в демонстрационном режиме с локальным профилем"
                       >
                         <Zap size={14} />
-                        <span>Быстрый вход в демо-режим (alex_dev)</span>
+                        <span>Быстрый вход в демо-режим</span>
                       </Button>
                       <span className="auth-demo-subtext">Локальный профиль без сетевой синхронизации</span>
                     </div>
@@ -478,7 +483,7 @@ export default function AuthScreen() {
                 <div className="auth-reset-header">
                   <h3 className="auth-reset-title">Восстановление пароля</h3>
                   <p className="auth-reset-subtitle">
-                    Введите ваш email или никнейм для получения ссылки на сброс пароля.
+                    {isSupabaseConfigured ? 'Укажите email, привязанный к аккаунту. Мы отправим ссылку для сброса пароля.' : 'Введите ваш email или никнейм для получения ссылки на сброс пароля.'}
                   </p>
                 </div>
 
@@ -518,17 +523,17 @@ export default function AuthScreen() {
                 ) : (
                   <form onSubmit={handleResetSubmit} className="auth-form">
                     <div className="auth-input-group">
-                      <label htmlFor="resetIdentifier">Email или никнейм</label>
+                      <label htmlFor="resetIdentifier">{isSupabaseConfigured ? 'Email для восстановления' : 'Email или никнейм'}</label>
                       <div className="auth-input-wrapper">
                         <User size={18} className="input-icon" />
                         <input
                           id="resetIdentifier"
-                          type="text"
-                          placeholder="alex_dev или user@domain.com"
+                          type={isSupabaseConfigured ? 'email' : 'text'}
+                          placeholder={isSupabaseConfigured ? 'user@domain.com' : 'никнейм или user@domain.com'}
                           value={resetIdentifier}
                           onChange={(e) => setResetIdentifier(e.target.value)}
                           disabled={resetLoading}
-                          autoComplete="username"
+                          autoComplete={isSupabaseConfigured ? 'email' : 'username'}
                           required
                         />
                       </div>

@@ -40,6 +40,8 @@ export default function Sidebar() {
   } = useChat();
 
   const [globalResults, setGlobalResults] = useState([]);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [globalLoading, setGlobalLoading] = useState(false);
   const [showMyStoriesMenu, setShowMyStoriesMenu] = useState(false);
   const [openingProfileId, setOpeningProfileId] = useState(null);
@@ -96,6 +98,7 @@ export default function Sidebar() {
   // Debounced global profile search
   useEffect(() => {
     const cleanQuery = searchQuery.trim().replace(/^@+/, '');
+    setSearchFailed(false);
     if (!currentUser || cleanQuery.length < 2) {
       setGlobalResults([]);
       setGlobalLoading(false);
@@ -111,7 +114,7 @@ export default function Sidebar() {
         if (!cancelled) setGlobalResults(profiles);
       } catch (error) {
         if (!controller.signal.aborted) console.error('Global search failed:', error);
-        if (!cancelled) setGlobalResults([]);
+        if (!cancelled) { setGlobalResults([]); setSearchFailed(true); }
       } finally {
         if (!cancelled) setGlobalLoading(false);
       }
@@ -122,7 +125,7 @@ export default function Sidebar() {
       clearTimeout(delayDebounceFn);
       controller.abort();
     };
-  }, [searchQuery, currentUser]);
+  }, [searchQuery, currentUser, searchAttempt]);
   const handleSelectGlobalUser = async (user) => {
     if (openingProfileId) return;
     const existingChat = chats.find(chat => (
@@ -341,6 +344,11 @@ export default function Sidebar() {
               <div className="search-status" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 16px', color: 'var(--text-secondary)', fontSize: '13px' }}>
                 <div className="spinner" style={{ width: '16px', height: '16px', border: '2px solid var(--border-color)', borderTopColor: 'var(--accent-color)', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />
                 <span>Ищем в сети...</span>
+              </div>
+            ) : searchFailed ? (
+              <div className="search-status search-failure">
+                <span role="alert">Не удалось выполнить поиск.</span>
+                <button type="button" onClick={() => setSearchAttempt(n => n + 1)}>Повторить поиск</button>
               </div>
             ) : globalResults.length === 0 ? (
               <div className="no-chats" style={{ padding: '12px 16px', color: 'var(--text-secondary)', fontSize: '13px' }}>

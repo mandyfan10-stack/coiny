@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/index.css';
+import { saveCachedMessagesBatch } from '../../src/utils/indexedDbHelper';
 import { AuthContext } from '../../src/context/AuthContext';
 import { E2EEContext } from '../../src/context/E2EEContext';
 import ChatHeader from '../../src/components/chat/ChatHeader';
@@ -21,6 +22,7 @@ const initialUser = {
 const requests = [];
 const controller = {
   requests,
+  seedCache: () => saveCachedMessagesBatch('example', [{id:'one',text:'fixture',timestamp:new Date()}], initialUser.id),
   resolve(index, error = null) { requests[index].resolve(error ? { error: new Error(error) } : { data: true }); },
 };
 window.__settingsTest = controller;
@@ -37,7 +39,10 @@ function Harness() {
     return result;
   };
   const updateEmail = email => request('email', { email });
-  return <AuthContext.Provider value={{ currentUser, setCurrentUser, updateProfile, updateEmail, logOut: async () => { controller.loggedOut = true; } }}>
+  return <AuthContext.Provider value={{ currentUser, setCurrentUser, updateProfile, updateEmail, logOut: async () => {
+    if (controller.logoutError) throw new Error('synthetic signout failure');
+    controller.loggedOut = true;
+  } }}>
     <E2EEContext.Provider value={{ e2eePrivateKey: { fixture: true }, sharedKeysCache: {}, resetE2EE: async () => { controller.keyReset = true; return false; } }}><ChatContext.Provider value={{ ...ui, currentUser, chats: [], renderAvatar,
       installedStickers: [{ id: 'one', title: 'Очень длинное название набора '.repeat(8), stickers: [] }],
       importStickerPack: async () => ({ title: 'Набор' }), createChat: async () => {}, publishStory: async () => {} }}>

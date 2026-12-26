@@ -54,12 +54,14 @@ export const mediaService = {
    * @param {string} userId
    * @param {string} media storage reference or URL
    * @param {string} caption
+   * @param {string} [storyId] stable identity across retries of one draft
    */
-  publishStory: async (userId, media, caption) => {
+  publishStory: async (userId, media, caption, storyId = crypto.randomUUID()) => {
     if (isSupabaseConfigured) {
       const { data, error } = await requireClient(supabase)
         .from('stories')
         .insert({
+          id: storyId,
           user_id: userId,
           media,
           media_path: getStorageObjectPath(media, 'stories'),
@@ -67,13 +69,19 @@ export const mediaService = {
         })
         .select()
         .single();
+      if (error?.code === '23505') {
+        // A lost acknowledgement must not insert the same story a second time.
+        const existing = await requireClient(supabase).from('stories').select()
+          .eq('id', storyId).eq('user_id', userId).maybeSingle();
+        if (!existing.error && existing.data?.media === media) return existing.data;
+      }
       if (error) throw error;
       return data;
     }
 
     const savedUser = JSON.parse(localStorage.getItem('tg-user-mock') || '{}');
     const newStory = {
-      id: `story-mock-${Date.now()}`,
+      id: storyId,
       user_id: userId,
       profiles: {
         display_name: savedUser.name || 'Вы',
@@ -95,6 +103,9 @@ export const mediaService = {
       /* ignore */
     }
 
+    const existing = savedStories.find(story => story.id === storyId && story.user_id === userId);
+    if (existing && existing.media === media) return existing;
+    if (existing) throw new Error('Конфликт публикации истории.');
     savedStories.push(newStory);
     localStorage.setItem('tg-stories-mock', JSON.stringify(savedStories));
     return newStory;

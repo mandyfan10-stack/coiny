@@ -235,7 +235,14 @@ export const CallProvider = ({ children }) => {
     endCallLocally(callId, message);
   }, [endCallLocally, sendSignalingMessage]);
 
-  useCallTransport({
+  const retryMicrophone = useCallTransport({
+    waitForVoicePipeline: () => voiceEnhancementRef.current.queue,
+    releaseRetiredVoicePipeline: () => {
+      // New senders are already attached to the new raw source. Dispose only
+      // the old DSP graph; never try to replaceTrack() a physically ended mic.
+      void voiceEnhancementRef.current.dispose();
+      setVoiceEnhancementEnabled(false);
+    },
     status: callState.status, callId: callState.callId, transportAttempt, userId: currentUser?.id,
     callChatRef, callStateRef, currentUserRef, encryptEvent, decryptEvent,
     peerSessionsRef, pcRef, pcsRef, localStreamRef, localVideoStreamRef, screenStreamRef, videoRevisionRef,
@@ -458,7 +465,7 @@ export const CallProvider = ({ children }) => {
   }, [callState.chatId, callState.callId, callState.muted, chats, currentUser]);
 
   const toggleVoiceEnhancement = useCallback(async () => {
-    if (callState.status !== 'connected' || !localStreamRef.current) return;
+    if (callState.status !== 'connected' || callStateRef.current.microphoneUnavailable || !localStreamRef.current) return;
     try {
       if (voiceEnhancementRef.current.active) {
         await voiceEnhancementRef.current.disable(pcRef.current, pcsRef.current);
@@ -512,6 +519,7 @@ export const CallProvider = ({ children }) => {
       acceptCall,
       rejectCall,
       retryCallConnection,
+      retryMicrophone,
       localVideoStream,
       remoteVideoStream,
       toggleCallVideo,

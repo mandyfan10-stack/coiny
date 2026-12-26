@@ -333,6 +333,79 @@ test('overlapping chat list requests publish the latest success, not the last re
   await expect.poll(() => state(page).then(s => s.chats.map(c => c.id))).toEqual(['recovered']);
 });
 
+test('malformed membership evidence never publishes an empty list or confirms a missing notification target', async ({ page }) => {
+  await login(page, 'viewer');
+  await complete(page, 0, [chat('kept')]);
+  await expect.poll(() => state(page).then(s => s.chats.map(c => c.id))).toEqual(['kept']);
+  for (const invalid of [null, { error: 'invalid' }, [{}]]) {
+    await page.evaluate(() => { window.__listEvidence = window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+    const index = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+    await complete(page, index, invalid);
+    expect(await page.evaluate(() => window.__listEvidence)).toBeUndefined();
+    expect((await state(page)).chats.map(c => c.id)).toEqual(['kept']);
+  }
+  // An actually empty successful SELECT must still be authoritative.
+  await page.evaluate(() => { window.__listEvidence = window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+  const index = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+  await complete(page, index, []);
+  expect(await page.evaluate(() => window.__listEvidence)).toEqual([]);
+  await expect.poll(() => state(page).then(s => s.chats)).toEqual([]);
+});
+
+test('malformed live memberships and chat queries cannot become an authoritative empty service list', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { chatService } = await import('/src/services/chatService.js');
+    const { supabase } = await import('/src/supabaseClient.js');
+    const original = supabase.from;
+    const cases = { memberships: null, memberRows: null, creatorRows: [{}] };
+    const results = [];
+    try {
+      for (const [invalid, payload] of Object.entries(cases)) {
+        supabase.from = table => {
+          let kind = table === 'chat_members' ? 'memberships' : 'creatorRows';
+          const q = { select: () => q, eq: () => q, in: () => { kind = 'memberRows'; return q; },
+            then(resolve, reject) { return Promise.resolve({ data: kind === invalid ? payload
+              : kind === 'memberships' ? [{ chat_id: 'existing' }] : [], error: null }).then(resolve, reject); } };
+          return q;
+        };
+        try { await chatService.fetchChats('viewer'); results.push('accepted'); }
+        catch (error) { results.push(error.message); }
+      }
+    } finally { supabase.from = original; }
+    return results;
+  });
+  expect(result).toEqual(['Invalid chat memberships response', 'Invalid chats response', 'Invalid chats response']);
+});
+
+test('sidebar list count never undoes a concurrent read or incoming count in memory or IndexedDB', async ({ page }) => {
+  const owner = 'viewer';
+  const rows = [{ ...chat('read'), unread_count: 7 }, { ...chat('incoming', [message('initial')]), unread_count: 1 }];
+  await login(page, owner);
+  await complete(page, 0, rows);
+  const counts = () => state(page).then(s => s.chats.map(c => c.unread_count));
+  await expect.poll(counts).toEqual([7, 1]);
+  await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    dataService.fetchUnreadChatCounts = () => new Promise(resolve => { window.__finishCounts = resolve; });
+    window.__list = window.__accountIsolation.chat.fetchChats({ prewarm: false });
+  });
+  const next = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+  await complete(page, next, rows);
+  await expect.poll(() => page.evaluate(() => typeof window.__finishCounts)).toBe('function');
+  await page.evaluate(() => window.__accountIsolation.chat.setChats(prev => prev.map(chat =>
+    ({ ...chat, unread_count: chat.id === 'read' ? 0 : 2 }))));
+  await expect.poll(counts).toEqual([0, 2]);
+  await page.evaluate(async () => {
+    window.__finishCounts(new Map([['read', 7], ['incoming', 1]]));
+    await window.__list;
+  });
+  await expect.poll(() => page.evaluate(async owner => {
+    const { getCachedChatList } = await import('/src/utils/indexedDbHelper.js');
+    return (await getCachedChatList(owner))?.map(c => c.unread_count);
+  }, owner)).toEqual([0, 2]);
+  expect(await counts()).toEqual([0, 2]);
+});
+
 for (const source of ['cache', 'network']) {
   test(`background ${source} history cannot undo the newer preview reaction`, async ({ page }) => {
     const owner = 'viewer';

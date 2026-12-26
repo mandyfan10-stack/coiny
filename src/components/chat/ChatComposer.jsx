@@ -1,5 +1,5 @@
 import { Send, Paperclip, Smile, Mic, X, Play, Pause, Lock, Trash2, CornerUpLeft, Camera, Video, Pencil, Check } from 'lucide-react';
-import { CHAT_MEDIA_ACCEPT } from '../../utils/mediaValidation';
+import { CHAT_MEDIA_ACCEPT, MAX_CHAT_MEDIA_BYTES, extensionForMedia } from '../../utils/mediaValidation';
 import { getReplyType } from '../../utils/mobileActionSheetUtils';
 import MediaPickerPanel from './MediaPickerPanel';
 import IconButton from '../ui/IconButton';
@@ -31,6 +31,7 @@ export default function ChatComposer({
   fileInputRef,
   handleFileChange,
   uploading,
+  savedTake, savedTakeUrl, sendSavedTake,
   isRecording,
   isRecordingStarting,
   isRecordingLocked,
@@ -103,7 +104,17 @@ export default function ChatComposer({
         )}
 
         <div className="input-row">
-          {isRecording ? (
+          {savedTake ? (
+            <div className="recording-saved-take">
+              <span role="status">{savedTake.blob.size > MAX_CHAT_MEDIA_BYTES
+                ? 'Запись больше 15 МБ. Скачайте её, чтобы не потерять.'
+                : 'Запись остановлена перед лимитом 15 МБ. Отправьте или скачайте её.'}</span>
+              {savedTakeUrl && <a href={savedTakeUrl} download={`Coiny-recording.${extensionForMedia(savedTake.blob.type)}`}>Скачать запись</a>}
+              {savedTake.blob.size <= MAX_CHAT_MEDIA_BYTES &&
+                <button type="button" disabled={uploading} onClick={sendSavedTake}>Отправить запись</button>}
+              <button type="button" disabled={uploading} onClick={() => stopRecordingAndSend(true)}>Удалить запись</button>
+            </div>
+          ) : isRecording ? (
             <div className={`recording-panel ${isRecordingLocked ? 'locked' : ''}`}>
               <div className={`record-dot ${isRecordingPaused ? 'paused' : ''}`} />
               {isRecordingLocked && (
@@ -239,7 +250,7 @@ export default function ChatComposer({
           )}
 
           {/* Send Action */}
-          {inputVal.trim() && !recipientMissingE2EE ? (
+          {savedTake ? null : inputVal.trim() && !recipientMissingE2EE ? (
             <IconButton
               className="send-message-btn"
               onMouseDown={event => {

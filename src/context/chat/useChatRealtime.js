@@ -62,19 +62,25 @@ export function useChatRealtime({
         let refreshRunning = false;
         let refreshAgain = false;
         let unreadTimer;
+        let unreadGeneration = 0;
         let subscribed = false;
         let lastRefresh = 0;
         const viewerReceipts = new Set();
         const peerReceipts = createRecentReaders();
         const queueUnreadRefresh = () => {
+          const generation = ++unreadGeneration;
           window.clearTimeout(unreadTimer);
           unreadTimer = window.setTimeout(async () => {
             if (disposed || !navigator.onLine) return;
             try {
-              const counts = await dataService.fetchUnreadChatCounts(chatsRef.current.map((chat) => chat.id));
-              if (disposed || !counts) return;
-              setChats((previous) => previous.map((chat) => counts.has(chat.id)
-                ? { ...chat, unread_count: counts.get(chat.id) } : chat));
+              const baseline = new Map(chatsRef.current.map(chat => [chat.id, chat.unread_count]));
+              const counts = await dataService.fetchUnreadChatCounts([...baseline.keys()]);
+              if (disposed || generation !== unreadGeneration || !counts) return;
+              // A newer refresh, local read, or incoming INSERT must win,
+              // including when React defers this updater past the response.
+              setChats(previous => disposed || generation !== unreadGeneration ? previous : previous.map(chat =>
+                counts.has(chat.id) && baseline.has(chat.id) && chat.unread_count === baseline.get(chat.id)
+                  ? { ...chat, unread_count: counts.get(chat.id) } : chat));
             } catch (error) {
               console.error('Failed to refresh unread counts:', error);
             }
@@ -418,6 +424,7 @@ export function useChatRealtime({
           });
 
         const handleTyping = (payload) => {
+            if (disposed) return;
             const { userId, chatId, isTyping } = payload.payload || {};
             const chat = chatsRef.current.find((candidate) => candidate.id === chatId);
             const member = chat?.members?.find((candidate) => candidate.id === userId);
@@ -434,6 +441,7 @@ export function useChatRealtime({
                 return { ...prev, [chatId]: chatStatuses };
               });
               typingTimeoutsRef.current[timeoutKey] = setTimeout(() => {
+                if (disposed) return;
                 setTypingStatuses((prev) => {
                   const chatStatuses = { ...prev[chatId] };
                   delete chatStatuses[userId];
@@ -473,6 +481,8 @@ export function useChatRealtime({
           document.removeEventListener('visibilitychange', onVisible);
           for (const timeout of Object.values(typingTimeoutsRef.current)) clearTimeout(timeout);
           typingTimeoutsRef.current = {};
+          // Canceled leases can never expire. Drop their old labels as well.
+          setTypingStatuses(previous => Object.keys(previous).length ? {} : previous);
           msgChannel.unsubscribe();
           memberChannel.unsubscribe();
           presenceChannel.unsubscribe();

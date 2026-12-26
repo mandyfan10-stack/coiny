@@ -56,3 +56,31 @@ test('declining native media consent leaves the camera unapproved', async () => 
   assert.equal(await session.request(['video']), false);
   assert.equal(session.check('video'), false);
 });
+
+test('desktop internal navigation accepts modern event.url and legacy detail, missing URLs fail closed', async () => {
+  const handlers = {};
+  const desktop = {
+    app: { on() {}, whenReady: () => ({ then() {} }) },
+    protocol: { registerSchemesAsPrivileged() {} }
+  };
+  const module = { exports: {} };
+  runInNewContext(source + '\nmodule.exports.configureNavigationSecurity = configureNavigationSecurity;', {
+    module, URL, require: name => name === 'electron' ? desktop : require(name)
+  });
+  module.exports.configureNavigationSecurity({ webContents: {
+    on(name, fn) { handlers[name] = fn; }, setWindowOpenHandler() {}
+  } });
+  for (const name of ['will-navigate', 'will-frame-navigate']) {
+    for (const [url, legacy, allow] of [
+      ['app://coiny/index.html?view=messages', undefined, true],
+      [undefined, 'app://coiny/index.html', true],
+      [undefined, { url: 'app://coiny/index.html' }, true],
+      ['https://example.invalid/', 'app://coiny/index.html', false],
+      [undefined, undefined, false]
+    ]) {
+      let prevented = false;
+      handlers[name]({ url, preventDefault() { prevented = true; } }, legacy);
+      assert.equal(!prevented, allow, name);
+    }
+  }
+});

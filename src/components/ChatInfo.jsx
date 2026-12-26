@@ -150,6 +150,7 @@ export default function ChatInfo() {
   const [copiedUsername, setCopiedUsername] = useState(false);
   const [preferenceRequest, setPreferenceRequest] = useState(null);
   const preferenceRequestRef = useRef(null);
+  const [settingStates, setSettingStates] = useState(null);
   const [historyRequest, setHistoryRequest] = useState(null);
   const historyRequestRef = useRef(null);
   const [moderationRequest, setModerationRequest] = useState(null);
@@ -233,6 +234,18 @@ export default function ChatInfo() {
     } finally {
       if (preferenceRequestRef.current === request) preferenceRequestRef.current = null;
     }
+  };
+
+  const saveSetting = async (field, checked) => {
+    const scope = panelScope.current;
+    const status = (state) => {
+      if (panelScope.current === scope) setSettingStates(prev => ({
+        ...(prev?.scope === scope ? prev : {}), scope, [field]: state
+      }));
+    };
+    status('pending');
+    try { status(await updateChatSettings(activeChat.id, field, checked) ? 'saved' : 'error'); }
+    catch { status('error'); }
   };
 
   const runModeration = async (action, onSuccess) => {
@@ -976,18 +989,14 @@ export default function ChatInfo() {
             {/* 4. Chat Settings */}
             {activeTab === 'settings' && isOwner && isGroupOrChannel && (
               <div className="chat-settings-card">
+                {settingStates?.scope === panelScope.current && Object.values(settingStates).includes('error') && <p role="alert">Не удалось сохранить настройку. Попробуйте ещё раз.</p>}
                 {activeChat.type === 'group' && (
                   <label className="settings-row-item">
                     <span>Только администраторы могут писать</span>
                     <Switch
                         checked={Boolean(activeChat.settings?.only_admins_can_post)}
-                        onChange={(checked) => {
-                          const newSettings = {
-                            ...activeChat.settings,
-                            only_admins_can_post: checked
-                          };
-                          updateChatSettings(activeChat.id, newSettings);
-                        }}
+                        disabled={settingStates?.scope === panelScope.current && settingStates.only_admins_can_post === 'pending'}
+                        onChange={checked => saveSetting('only_admins_can_post', checked)}
                     />
                   </label>
                 )}
@@ -996,13 +1005,8 @@ export default function ChatInfo() {
                   <span>Разрешить отправку медиа</span>
                   <Switch
                       checked={activeChat.settings?.allow_media !== false}
-                      onChange={(checked) => {
-                        const newSettings = {
-                          ...activeChat.settings,
-                          allow_media: checked
-                        };
-                        updateChatSettings(activeChat.id, newSettings);
-                      }}
+                      disabled={settingStates?.scope === panelScope.current && settingStates.allow_media === 'pending'}
+                      onChange={checked => saveSetting('allow_media', checked)}
                     />
                 </label>
 
@@ -1010,13 +1014,8 @@ export default function ChatInfo() {
                   <span>Разрешить добавление участников</span>
                   <Switch
                       checked={activeChat.settings?.allow_add_members !== false}
-                      onChange={(checked) => {
-                        const newSettings = {
-                          ...activeChat.settings,
-                          allow_add_members: checked
-                        };
-                        updateChatSettings(activeChat.id, newSettings);
-                      }}
+                      disabled={settingStates?.scope === panelScope.current && settingStates.allow_add_members === 'pending'}
+                      onChange={checked => saveSetting('allow_add_members', checked)}
                     />
                 </label>
               </div>
@@ -1075,6 +1074,7 @@ export default function ChatInfo() {
                   type="button"
                   className="info-danger-btn"
                   onClick={async () => {
+                    const scope = panelScope.current;
                     if (window.confirm(confirmPrompt)) {
                       let success = false;
                       if (isSavedMessages) {
@@ -1082,7 +1082,7 @@ export default function ChatInfo() {
                       } else {
                         success = await deleteChat(activeChat.id);
                       }
-                      if (success) {
+                      if (success && panelScope.current === scope) {
                         setIsInfoOpen(false);
                       }
                     }

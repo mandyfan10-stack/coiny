@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getSupportedRecordingMimeTypes, normalizeRecordingMimeType } from '../../utils/mediaRecording';
 import {
   RECORD_HOLD_DELAY_MS,
+  MAX_RECORDING_BYTES,
   getRecordGesture,
   getRecordingConstraints,
   toggleRecordMode,
@@ -24,6 +25,9 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
   const [isRecordingStarting, setIsRecordingStarting] = useState(false);
   const [isRecordingLocked, setIsRecordingLocked] = useState(false);
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
+  const [savedTake, setSavedTake] = useState(null);
+  const savedTakeRef = useRef(null);
+  const [takePreview, setTakePreview] = useState(null);
   const [recordDuration, setRecordDuration] = useState(0);
   const [isLockActive, setIsLockActive] = useState(false);
 
@@ -105,6 +109,27 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
     }
   };
 
+  useEffect(() => {
+    if (!savedTake) { setTakePreview(null); return undefined; }
+    const url = URL.createObjectURL(savedTake.blob);
+    setTakePreview({ take: savedTake, url });
+    return () => URL.revokeObjectURL(url);
+  }, [savedTake]);
+  const savedTakeUrl = takePreview?.take === savedTake ? takePreview?.url : null;
+
+  const sendSavedTake = async () => {
+    const take = savedTakeRef.current;
+    if (!take || take.busy || !take.isCurrent() || take.blob.size > MAX_RECORDING_BYTES) return;
+    take.busy = true;
+    try {
+      const confirmed = await take.deliver(take.blob, take.mode, take.isCurrent);
+      if (confirmed === true && savedTakeRef.current === take) {
+        savedTakeRef.current = null;
+        setSavedTake(null);
+      }
+    } finally { take.busy = false; }
+  };
+
   const clearHoldTimeout = () => {
     if (holdTimeoutRef.current) {
       clearTimeout(holdTimeoutRef.current);
@@ -153,6 +178,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
 
   const startRecording = async (mode, scope, deliver, lockOnStart = false) => {
     if (scopeRef.current !== scope || isRecordingStartingRef.current || mediaRecorderRef.current) return;
+    if (savedTakeRef.current) return;
     const generation = ++generationRef.current;
     const isCurrent = () => (
       mountedRef.current && scopeRef.current === scope && generationRef.current === generation
@@ -188,13 +214,25 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
       const chunks = [];
       const recorder = createRecorder(stream, mode);
 
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) chunks.push(event.data);
+      let bytes = 0;
+      let stoppedNearLimit = false;
+      recorder.ondataavailable = ({ data }) => {
+        if (!isCurrent() || !data?.size) return;
+        chunks.push(data);
+        bytes += data.size;
+        // Leave headroom for the final encoder packet. Don't truncate media:
+        // some containers are playable only with the recorder's final chunk.
+        if (!stoppedNearLimit && bytes >= MAX_RECORDING_BYTES * 0.9 && recorder.state !== 'inactive') {
+          stoppedNearLimit = true;
+          recorder.stop();
+        }
       };
 
+      recorder.onerror = () => { if (isCurrent()) stopDurationTimer(); };
       recorder.onstop = async () => {
         stopTracks(stream);
         if (!isCurrent()) return;
+        stopDurationTimer();
         streamRef.current = null;
         mediaRecorderRef.current = null;
         isRecordingRef.current = false;
@@ -206,6 +244,13 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
         const blob = new Blob(chunks, { type: recordedMimeType });
         if (blob.size === 0) {
           alert('Запись получилась пустой. Проверьте доступ к микрофону или камере и попробуйте ещё раз.');
+          return;
+        }
+
+        if (stoppedNearLimit || blob.size > MAX_RECORDING_BYTES) {
+          const take = { blob, mode, deliver, isCurrent, busy: false };
+          savedTakeRef.current = take;
+          setSavedTake(take);
           return;
         }
 
@@ -248,6 +293,8 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
   const discardRecording = () => {
     generationRef.current++;
     isCancelledRef.current = true;
+    savedTakeRef.current = null;
+    setSavedTake(null);
     clearHoldTimeout();
     stopDurationTimer();
     const recorder = mediaRecorderRef.current;
@@ -442,6 +489,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
 
   return {
     recordMode,
+    savedTake, savedTakeUrl, sendSavedTake,
     isRecording,
     isRecordingStarting,
     isRecordingLocked,

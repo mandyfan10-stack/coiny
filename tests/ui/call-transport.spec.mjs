@@ -881,3 +881,43 @@ test('camera loss during a native display handoff keeps the remote screen attach
       && pcs.some(pc => pc.getSenders().some(s => s.track === A.localVideoStream?.getVideoTracks()[0]));
   })).toBe(true);
 });
+
+for (const [muted, enhanced] of [[false, false], [true, false], [false, true]]) test(`lost microphone can be explicitly recovered without rebuilding the call (muted=${muted}, enhanced=${enhanced})`, async ({ page }) => {
+  await page.route(/.*/, r => ['localhost', '127.0.0.1'].includes(new URL(r.request().url()).hostname) ? r.continue() : r.abort());
+  await open(page, '?overlay=A'); await start(page); await connected(page);
+  const rawId = await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const raw = c.pcs.find(p => p.fixtureOwner === 'A').getSenders().find(s => s.track?.kind === 'audio').track;
+    c.originalMicrophoneForTest = raw;
+    return raw.id;
+  });
+  if (muted) await page.getByTitle('Отключить микрофон', { exact: true }).click();
+  if (enhanced) {
+    await page.getByRole('button', { name: 'Шумоподавление: Выключено', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__callTransportTest.apis.A.voiceEnhancementEnabled)).toBe(true);
+    expect(await page.evaluate(() => window.__callTransportTest.pcs.find(p => p.fixtureOwner === 'A').getSenders()
+      .find(s => s.track?.kind === 'audio').track.id)).not.toBe(rawId);
+  }
+  const before = await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const captureCount = c.captureAttempts.filter(a => a.kind === 'audio').length;
+    // Calling stop() doesn't dispatch a native ended event. Deliver the device-loss
+    // notification explicitly, on the now genuinely ended physical-source stand-in.
+    c.originalMicrophoneForTest.stop();
+    c.originalMicrophoneForTest.dispatchEvent(new Event('ended'));
+    return { captureCount, pcs: c.pcs.length };
+  });
+  const button = page.getByTitle('Восстановить микрофон', { exact: true });
+  await expect(button).toBeVisible();
+  expect(await page.evaluate(() => window.__callTransportTest.captureAttempts.filter(a => a.kind === 'audio').length)).toBe(before.captureCount);
+  await button.click();
+  await expect(page.getByTitle(muted ? 'Включить микрофон' : 'Отключить микрофон', { exact: true })).toBeVisible();
+  const after = await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const pc = c.pcs.find(p => p.fixtureOwner === 'A');
+    const track = pc.getSenders().find(s => s.track?.kind === 'audio').track;
+    return { enabled: track.enabled, state: track.readyState, connection: pc.connectionState,
+      captures: c.captureAttempts.filter(a => a.kind === 'audio').length, pcs: c.pcs.length };
+  });
+  expect(after).toEqual({ enabled: !muted, state: 'live', connection: 'connected', captures: before.captureCount + 1, pcs: before.pcs });
+});

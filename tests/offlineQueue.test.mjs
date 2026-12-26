@@ -6,6 +6,18 @@ import {
 } from '../src/services/offlineQueueCore.js';
 import { processOfflineQueueItem } from '../src/services/offlineQueue.js';
 
+test('WebKit fetch failures survive SDK serialization, but server and unrelated errors do not retry', async () => {
+  const { PostgrestClient } = await import('@supabase/postgrest-js');
+  const db = new PostgrestClient('http://127.0.0.1:9', { fetch: async () => { throw new TypeError('Load failed'); } });
+  const result = await db.from('messages').insert({ id: 'fixture' }).select().single();
+  assert.equal(result.status, 0);
+  assert.equal(isNetworkError(result.error), true);
+  assert.equal(isNetworkError(new TypeError('Load failed')), true);
+  assert.equal(isNetworkError(new Error('Load failed for avatar decoder')), false);
+  assert.equal(isNetworkError({ code: '42501', message: 'TypeError: Load failed' }), false);
+  assert.equal(isNetworkError({ status: 403, message: 'Failed to fetch' }), false);
+});
+
 test('isNetworkError detects fetch/network failure messages', () => {
   assert.equal(isNetworkError(new Error('TypeError: failed to fetch')), true);
   assert.equal(isNetworkError(new Error('FetchError: timeout')), true);

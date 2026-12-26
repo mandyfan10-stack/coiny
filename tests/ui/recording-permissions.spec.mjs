@@ -93,3 +93,73 @@ for (const adapter of [false, true]) {
     });
   });
 }
+
+test('recording size guard keeps a complete take for explicit send or download and clears the duration timer', async ({page}) => {
+  test.setTimeout(90000);
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.routeWebSocket(/.*/, () => {});
+  await page.addInitScript(() => {
+    window.MediaRecorder = class {
+      state = 'inactive'; mimeType = 'audio/webm';
+      static isTypeSupported() { return true; }
+      constructor() { window.__recorder = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; queueMicrotask(() => this.onstop?.()); }
+    };
+    Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>({getTracks:()=>[{stop(){}}]})}});
+    const schedule = window.setInterval.bind(window), clear = window.clearInterval.bind(window);
+    window.__cleared = [];
+    window.setInterval = (fn, delay, ...rest) => {
+      const id = schedule(fn, delay, ...rest); if (delay === 1000) window.__recordTimer = id; return id;
+    };
+    window.clearInterval = id => { window.__cleared.push(id); return clear(id); };
+  });
+  await page.goto('/tests/ui/interface-fixture.html?mock=1');
+  const mic = page.getByRole('button',{name:'Голосовое сообщение',exact:true});
+  for (const mib of [14,16]) {
+    await mic.press('Enter'); await expect(page.locator('.recording-panel.locked')).toBeVisible();
+    await page.evaluate(size => {
+      const chunk = new Blob([new Uint8Array(size * 1024 * 1024)], {type:'audio/webm'});
+      window.__recorder.ondataavailable({data:chunk});
+    },mib);
+    const download = page.getByRole('link',{name:'Скачать запись'});
+    await expect(download).toBeVisible();
+    const size = await download.evaluate(async a => (await (await fetch(a.href)).blob()).size);
+    expect(size).toBe(mib * 1024 * 1024);
+    expect(await page.evaluate(()=>window.__cleared.includes(window.__recordTimer))).toBe(true);
+    const explicit = page.getByRole('button',{name:'Отправить запись',exact:true});
+    if (mib === 14) await expect(explicit).toBeEnabled(); else await expect(explicit).toHaveCount(0);
+    await page.getByRole('button',{name:'Удалить запись'}).click(); await expect(download).toHaveCount(0);
+    await expect(page.locator('.message-row')).toHaveCount(6);
+  }
+  await mic.press('Enter'); await expect(page.locator('.recording-panel.locked')).toBeVisible();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.evaluate(()=>window.__recorder.stop()); await expect(page.locator('.recording-panel')).toHaveCount(0);
+  expect(await page.evaluate(()=>window.__cleared.includes(window.__recordTimer))).toBe(true);
+});
+
+test('finishing an attachment keeps the newer reply selected in the same conversation', async ({page}) => {
+  test.setTimeout(90000);
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.routeWebSocket(/.*/, () => {});
+  await page.addInitScript(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function(file) { window.__completeUpload = () => read.call(this,file); };
+  });
+  await page.goto('/tests/ui/interface-fixture.html?mock=1');
+  // Invoke actual row actions; touch layouts use the accessible sheet.
+  async function replyTo(id) {
+    const bubble = page.locator('[data-message-id="' + id + '"] .message-bubble');
+    if (await page.evaluate(() => matchMedia('(min-width:769px) and (hover:hover) and (pointer:fine)').matches)) {
+      await bubble.hover(); await page.locator('[data-message-actions-for="'+id+'"] button[title="Ответить"]').click();
+    } else {
+      await bubble.dispatchEvent('contextmenu', {bubbles:true});
+      await page.getByRole('dialog',{name:'Действия с сообщением'}).getByRole('menuitem',{name:'Ответить',exact:true}).click();
+    }
+  }
+  await replyTo('intro'); await page.locator('.chat-footer-input input[type=file]').setInputFiles('public/logo192.png');
+  await page.waitForFunction(()=>typeof window.__completeUpload === 'function');
+  await replyTo('last'); await expect(page.locator('.reply-bar-desc')).toContainText('после обеда');
+  await page.evaluate(()=>window.__completeUpload()); await expect(page.locator('.message-row')).toHaveCount(7);
+  await expect(page.locator('.reply-bar-desc')).toContainText('после обеда');
+});

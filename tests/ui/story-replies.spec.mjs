@@ -107,3 +107,61 @@ for (const offline of [true, false]) {
     await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(chat => chat.id === 'story-private').messages.length)).toBe(1);
   });
 }
+
+test('story draft is published once and a retake owns its own pending state', async ({ page }) => {
+  test.setTimeout(90000);
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.addInitScript(() => {
+    if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('No test camera','NotFoundError'); };
+    window.__pendingStoryReads = [];
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function(file) {
+      window.__pendingStoryReads.push(() => read.call(this, file));
+    };
+  });
+  await page.goto('/?mock=1');
+  await page.getByRole('button', { name:/Быстрый вход в демо-режим/ }).click();
+  await page.getByRole('button', { name:'Моя история', exact:true }).click();
+  const studio = page.locator('.story-studio-overlay.open'), picker = studio.locator('input[type=file]');
+  const caption = studio.locator('input.story-caption-input'), send = studio.getByTitle('Опубликовать историю');
+  await picker.setInputFiles('public/logo192.png'); await caption.fill('Старая');
+  await send.click(); await page.waitForFunction(() => window.__pendingStoryReads.length === 1);
+  await studio.getByRole('button',{name:'Переснять'}).click(); await picker.setInputFiles('public/logo512.png');
+  await expect(send).toBeEnabled(); await caption.fill('Новая');
+  await caption.press('Enter'); await page.waitForFunction(() => window.__pendingStoryReads.length === 2);
+  await page.evaluate(() => window.__pendingStoryReads.shift()());
+  await expect(send).toBeDisabled(); await caption.press('Enter');
+  expect(await page.evaluate(() => window.__pendingStoryReads.length)).toBe(1);
+  await page.evaluate(() => window.__pendingStoryReads.splice(0).forEach(done => done()));
+  await expect(studio).toHaveCount(0);
+  const own = await page.evaluate(() => JSON.parse(localStorage.getItem('tg-stories-mock')).filter(row => ['Новая','Старая'].includes(row.caption)).map(row => row.caption));
+  expect(own).toEqual(['Новая']);
+});
+
+test('story retry after a lost acknowledgement keeps the first caption and one publication', async ({ page }) => {
+  test.setTimeout(90000);
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.routeWebSocket(/.*/, () => {});
+  await page.goto('/?mock=1');
+  await page.getByRole('button', { name:/Быстрый вход в демо-режим/ }).click();
+  await page.getByRole('button', { name:'Моя история', exact:true }).click();
+  const studio = page.locator('.story-studio-overlay.open'), caption = studio.locator('input.story-caption-input');
+  await studio.locator('input[type=file]').setInputFiles('public/logo192.png');
+  await caption.fill('Исходная подпись');
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      write.call(this, key, value);
+      if (key === 'tg-stories-mock') { Storage.prototype.setItem = write; throw new Error('test: lost acknowledgement'); }
+    };
+  });
+  const send = studio.getByTitle('Опубликовать историю');
+  await send.click();
+  await expect(send).toBeEnabled();
+  await expect(caption).not.toBeEditable();
+  await expect(studio.getByRole('button',{name:'🔥'})).toBeDisabled();
+  await send.click();
+  await expect(studio).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tg-stories-mock')).filter(row => row.caption === 'Исходная подпись').length)).toBe(1);
+});

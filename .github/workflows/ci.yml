@@ -153,6 +153,9 @@ jobs:
       - name: Install Chromium and WebKit
         run: npx playwright install --with-deps chromium webkit
 
+      - name: Test installed PWA on loopback
+        run: node tests/pwa/offline.mjs
+
       - name: Build mock client
         run: npm run build
 

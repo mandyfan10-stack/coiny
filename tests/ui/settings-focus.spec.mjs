@@ -27,3 +27,55 @@ test('closing before visibility cancels deferred focus and reopening works', asy
   await trigger.click();
   await expect(page.getByRole('button', { name: 'Закрыть настройки' })).toBeFocused();
 });
+
+test('cache clear reports an aborted write and can retry without losing the original count', async ({page}) => {
+  await page.goto('/tests/ui/settings-fixture.html');
+  await page.waitForFunction(() => window.__settingsTest?.open);
+  await page.evaluate(async () => {
+    await window.__settingsTest.seedCache();
+    window.__settingsTest.open('storage');
+  });
+  const button = page.getByRole('button',{name:'Очистить кэш'});
+  await expect(button).toBeEnabled();
+  await page.evaluate(() => {
+    const real = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function(...args) {
+      const t = real.apply(this,args);
+      if (args[1] === 'readwrite') {
+        IDBDatabase.prototype.transaction = real;
+        queueMicrotask(() => t.abort());
+      }
+      return t;
+    };
+  });
+  await button.click();
+  await expect(page.getByText('Не удалось очистить кэш.')).toBeVisible();
+  await expect(page.getByText('Кэш очищен.')).toHaveCount(0);
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(page.getByText('Кэш очищен.')).toBeVisible();
+  await expect(button).toBeDisabled();
+});
+
+test('missing device storage is displayed as unavailable rather than an empty cache', async ({page}) => {
+  await page.goto('/tests/ui/settings-fixture.html');
+  await page.waitForFunction(() => window.__settingsTest?.open);
+  await page.evaluate(() => { Object.defineProperty(window,'indexedDB',{value:undefined,configurable:true}); window.__settingsTest.open('storage'); });
+  await expect(page.getByText('Хранилище недоступно.')).toBeVisible();
+  await expect(page.getByText('Недоступно',{exact:true})).toHaveCount(3);
+});
+
+test('settings remain open on logout failure and close after a successful retry', async ({page}) => {
+  await page.goto('/tests/ui/settings-fixture.html');
+  await page.waitForFunction(() => window.__settingsTest?.open);
+  await page.evaluate(() => {window.__settingsTest.logoutError=true; window.__settingsTest.open();});
+  await expect(page.getByRole('dialog')).toBeVisible();
+  const exit = page.getByRole('button',{name:'Выйти из аккаунта'});
+  page.on('dialog', dialog => dialog.accept());
+  await exit.click();
+  await expect(page.getByRole('alert')).toHaveText('Не удалось выйти из аккаунта. Попробуйте ещё раз.');
+  await page.evaluate(() => {window.__settingsTest.logoutError=false;});
+  await exit.click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__settingsTest.loggedOut)).toBe(true);
+});

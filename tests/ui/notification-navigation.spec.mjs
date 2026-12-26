@@ -50,3 +50,15 @@ test('account probes identify the recipient tab without changing its active chat
   }
   await expect(page.locator('output')).toHaveText('none');
 });
+
+test('stale notification waits for a successful membership fetch, then drops only its route', async ({page}) => {
+  await page.goto('/tests/ui/notification-navigation-fixture.html?notificationChat=gone&notificationOwner=alice&invite=keep');
+  await page.waitForFunction(() => window.__notifications);
+  await page.evaluate(() => window.__notifications.setUser({id:'alice'}));
+  await page.waitForFunction(() => window.__notifications.currentUser?.id === 'alice');
+  await expect(page).toHaveURL(/notificationChat/);
+  await page.evaluate(() => { window.__notifications.confirmed=[]; window.dispatchEvent(new Event('online')); });
+  await expect(page).not.toHaveURL(/notificationChat/);
+  await expect(page).toHaveURL(/invite=keep/);
+  await expect(page.locator('output')).toHaveText('none');
+});

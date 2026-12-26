@@ -102,6 +102,10 @@ export default function SettingsModal() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!pendingRef.current.has('notificationsEnabled')) setNotif(currentUser?.notificationsEnabled !== false);
+  }, [currentUser?.notificationsEnabled]);
+
   // Initialize drafts once per opening. Background profile updates must not replace them.
   useEffect(() => {
     if (!isSettingsOpen) { initializedRef.current = false; return; }
@@ -344,10 +348,15 @@ export default function SettingsModal() {
     } catch (error) { setProfileStatus(errorStatus(error)); }
   };
   const handleLogoutClick = async () => {
-    if (window.confirm('Вы уверены, что хотите выйти из аккаунта?')) {
-      setIsSettingsOpen(false);
-      await logOut();
-    }
+    if (pendingRef.current.has('logout') || !window.confirm('Вы уверены, что хотите выйти из аккаунта?') || !startRequest('logout')) return;
+    setSaveErrors(previous => ({ ...previous, logout: '' }));
+    try {
+      const result = await logOut();
+      if (!result?.cancelled) setIsSettingsOpen(false);
+      else setSaveErrors(previous => ({ ...previous, logout: 'Сеанс изменился. Проверьте текущий аккаунт.' }));
+    } catch {
+      setSaveErrors(previous => ({ ...previous, logout: 'Не удалось выйти из аккаунта. Попробуйте ещё раз.' }));
+    } finally { finishRequest('logout'); }
   };
 
   if (!currentUser) return null;
@@ -373,9 +382,12 @@ export default function SettingsModal() {
     </nav>
   );
   const logout = (
-    <button type="button" className="settings-nav-item logout-item" onClick={handleLogoutClick}>
-      <LogOut size={20} aria-hidden="true" /><span>Выйти из аккаунта</span>
+    <>
+    <button disabled={pending.logout} type="button" className="settings-nav-item logout-item" onClick={handleLogoutClick}>
+      <LogOut size={20} aria-hidden="true" /><span>{pending.logout ? 'Выходим…' : 'Выйти из аккаунта'}</span>
     </button>
+    {saveErrors.logout && <p role="alert">{saveErrors.logout}</p>}
+    </>
   );
   return (
     <div className={`settings-modal-overlay settings-dialog-overlay ${isVisible ? 'open' : ''}`}
