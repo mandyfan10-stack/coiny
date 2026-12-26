@@ -1,5 +1,7 @@
 ﻿import { defineConfig, devices } from '@playwright/test';
 
+const requiredLive = process.env.COINY_MANDATORY_LIVE_E2E === 'true';
+const liveCredentials = requiredLive || Boolean(process.env.E2E_USER_A || process.env.E2E_USER_B);
 const baseURL = process.env.E2E_BASE_URL || 'http://127.0.0.1:4173';
 
 export default defineConfig({
@@ -9,14 +11,14 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI
+  reporter: requiredLive ? [['./scripts/live-qa-reporter.mjs']] : process.env.CI
     ? [['line'], ['html', { outputFolder: 'playwright-report', open: 'never' }]]
     : 'list',
   use: {
     baseURL,
-    trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    trace: liveCredentials ? 'off' : 'retain-on-failure',
+    screenshot: liveCredentials ? 'off' : 'only-on-failure',
+    video: liveCredentials ? 'off' : 'retain-on-failure',
     permissions: ['microphone', 'camera'],
     launchOptions: {
       args: [

@@ -1,7 +1,7 @@
 {
   "name": "coingram-chat",
   "private": true,
-  "version": "1.20.97",
+  "version": "1.20.98",
   "type": "module",
   "main": "electron-main.cjs",
   "scripts": {

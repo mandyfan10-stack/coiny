@@ -95,7 +95,7 @@ test('reaction drawer stays wide and fully visible at chat top', async ({ page }
     const style = window.getComputedStyle(el);
     const items = [...el.querySelectorAll('.reaction-drawer-item')].map((item) => {
       const r = item.getBoundingClientRect();
-      return { w: r.width, h: r.height, text: item.textContent?.trim() || '' };
+      return { w: r.width, h: r.height, hasLabel: Boolean(item.textContent?.trim()) };
     });
     return {
       width: rect.width,
@@ -116,12 +116,6 @@ test('reaction drawer stays wide and fully visible at chat top', async ({ page }
   // Keep release diagnostics limited to layout measurements, without network traces.
   await fs.mkdir(shotDir, { recursive: true });
   await fs.writeFile(path.join(shotDir, `top-message-reaction-${testInfo.project.name}.json`), JSON.stringify(metrics, null, 2));
-  // Debug artifact for humans
-  await page.screenshot({
-    path: path.join(shotDir, `top-message-reaction-${testInfo.project.name}.png`),
-    fullPage: false,
-  });
-  console.log('reaction drawer metrics:', JSON.stringify(metrics, null, 2));
 
   // Core assertions for the bug: drawer must not be a narrow sliver
   expect(metrics.visibility).toBe('visible');
@@ -137,9 +131,9 @@ test('reaction drawer stays wide and fully visible at chat top', async ({ page }
 
   // Each emoji cell must be readable
   for (const item of metrics.items) {
-    expect(item.w, `emoji cell too narrow: ${item.text}`).toBeGreaterThan(16);
-    expect(item.h, `emoji cell too short: ${item.text}`).toBeGreaterThan(16);
-    expect(item.text.length).toBeGreaterThan(0);
+    expect(item.w, 'emoji cell too narrow').toBeGreaterThan(16);
+    expect(item.h, 'emoji cell too short').toBeGreaterThan(16);
+    expect(item.hasLabel).toBe(true);
   }
 
   // Scroll the chat while drawer is open — it should reposition or stay usable.

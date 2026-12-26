@@ -91,6 +91,7 @@ jobs:
 
       - name: Run mandatory live E2E
         env:
+          COINY_MANDATORY_LIVE_E2E: 'true'
           E2E_USER_A: ${{ secrets.QA_E2E_USER_A }}
           E2E_PASSWORD_A: ${{ secrets.QA_E2E_PASSWORD_A }}
           E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_A }}
