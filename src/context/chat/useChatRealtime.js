@@ -10,7 +10,7 @@ import { decodeMessageContent, preferMessageBody } from '../../utils/messageCont
 import { decryptMessageFields, resolveSharedKey } from './decryptHelpers';
 import { playSound } from '../../utils/sounds';
 import { showIncomingNotification } from '../../services/notificationService';
-import { isUnreadIncoming } from '../../utils/chatReadState.js';
+import { createRecentReaders, isUnreadIncoming, mergeRealtimeReadState } from '../../utils/chatReadState.js';
 import { compareMessages } from '../../utils/messageCursor.ts';
 import {
   saveCachedMessage,
@@ -65,6 +65,7 @@ export function useChatRealtime({
         let subscribed = false;
         let lastRefresh = 0;
         const viewerReceipts = new Set();
+        const peerReceipts = createRecentReaders();
         const queueUnreadRefresh = () => {
           window.clearTimeout(unreadTimer);
           unreadTimer = window.setTimeout(async () => {
@@ -178,10 +179,15 @@ export function useChatRealtime({
             const origin = await decryptMessageFields({ text: null, media: null, forwardedFromRaw: newMsg.forwarded_from }, originKey, true);
             if (disposed) return;
             setChats((prevChats) => {
+              if (disposed) return prevChats;
               const chat = prevChats.find((c) => c.id === newMsg.chat_id);
               if (!chat) return prevChats;
 
               const senderName = chat.members.find((m) => m.id === newMsg.sender_id)?.name || 'Пользователь';
+
+              const existingReadState = chat.messages.find((m) => m.id === newMsg.id);
+              const readState = mergeRealtimeReadState(existingReadState, newMsg.read, currentUser.id,
+                viewerReceipts.has(newMsg.id), peerReceipts.get(newMsg.id));
 
               const formattedMsg = decodeMessageContent({
                 id: newMsg.id,
@@ -191,9 +197,7 @@ export function useChatRealtime({
                 media: decryptedMedia,
                 replyTo: newMsg.reply_to,
                 // Preserve local read receipts already applied via message_reads realtime
-                read: chat.messages.find((m) => m.id === newMsg.id)?.read || newMsg.read,
-                reads: chat.messages.find((m) => m.id === newMsg.id)?.reads,
-                readForViewer: Boolean(viewerReceipts.has(newMsg.id) || chat.messages.find((m) => m.id === newMsg.id)?.readForViewer),
+                ...readState,
                 reactions: newMsg.reactions || [],
                 createdAt: newMsg.created_at,
                 editedAt: newMsg.edited_at,
@@ -217,7 +221,7 @@ export function useChatRealtime({
                   readForViewer: formattedMsg.readForViewer,
                   createdAt: newMsg.created_at,
                   timestampIso: formattedMsg.timestamp.toISOString()
-                });
+                }, { chatId: chat.id, userId: currentUser.id });
                 const nextMessages = chat.messages.map((m, index) => (
                   index === existingIndex
                     ? preferMessageBody(m, {
@@ -230,7 +234,7 @@ export function useChatRealtime({
                           ? m.media
                           : formattedMsg.media,
                         read: m.read || formattedMsg.read,
-                        reads: m.reads || formattedMsg.reads,
+                        reads: formattedMsg.reads,
                         readForViewer: m.readForViewer || formattedMsg.readForViewer
                       })
                     : m
@@ -325,8 +329,10 @@ export function useChatRealtime({
               viewerReceipts.add(receipt.message_id);
               if (viewerReceipts.size > 500) viewerReceipts.delete(viewerReceipts.values().next().value);
               queueUnreadRefresh();
+            } else {
+              peerReceipts.add(receipt.message_id, receipt.profile_id);
             }
-            setChats((prevChats) => prevChats.map((chat) => {
+            setChats((prevChats) => disposed ? prevChats : prevChats.map((chat) => {
               const existing = chat.messages.find((message) => message.id === receipt.message_id);
               if (!existing) return chat;
               const unread_count = typeof chat.unread_count === 'number' && isViewer && isUnreadIncoming(existing, currentUser.id)
@@ -335,7 +341,7 @@ export function useChatRealtime({
                 read: true, reads: [...new Set([...(existing.reads || []), receipt.profile_id])],
                 ...(isViewer ? { readForViewer: true } : {})
               };
-              updateCachedMessageFields(existing.id, fields);
+              updateCachedMessageFields(existing.id, fields, { chatId: chat.id, userId: currentUser.id });
               return { ...chat, unread_count,
                 messages: chat.messages.map((message) => message.id === existing.id ? { ...message, ...fields } : message)
               };

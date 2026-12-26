@@ -229,7 +229,12 @@ export default function ChatArea() {
     isBlocked: Boolean(editingMessage || sending || !canPost || !canSendMedia || recipientMissingE2EE),
   });
 
-  const recorder = useMediaRecorder({ uploading, onRecorded: uploadAndSendRecord, scopeKey: draftOwner });
+  // Group settings can change without navigating. Abandon active capture and
+  // invalidate any pending device grant as soon as the composer cannot record.
+  const recorder = useMediaRecorder({
+    uploading, onRecorded: uploadAndSendRecord,
+    scopeKey: canPost && canSendMedia && !recipientMissingE2EE ? draftOwner : null,
+  });
   const { cancelRecording } = recorder;
 
   // Leaving a chat (or account) abandons in-progress composer work.

@@ -6,6 +6,7 @@ import {
   generateOfflineQueueKey
 } from './offlineQueueCrypto.js';
 import { compareMessages } from './messageCursor.ts';
+import { mergeRealtimeReadState } from './chatReadState.js';
 import { preferMessageBody } from './messageContent.ts';
 import { retainCachedMessage } from './messageHistory.js';
 
@@ -785,8 +786,15 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
 /**
  * Update specific fields (reactions, read status, text) of a cached message
  */
-export async function updateCachedMessageFields(messageId, updates) {
+export async function updateCachedMessageFields(messageId, updates, scope) {
   if (!messageId || !updates || typeof indexedDB === 'undefined') return;
+  if (scope) {
+    // Persist the union, even if a different tab already recorded another reader.
+    return patchScopedMessage(scope.chatId, scope.userId, messageId, old => ({
+      ...old, ...updates,
+      ...mergeRealtimeReadState(old, updates.read, scope.userId, updates.readForViewer, updates.reads || [])
+    }));
+  }
   try {
     const db = await initOfflineDB();
     const tx = db.transaction(MESSAGES_CACHE_V2_STORE_NAME, 'readwrite');
@@ -804,7 +812,12 @@ export async function updateCachedMessageFields(messageId, updates) {
 
 /** Update a confirmed edit in both account-scoped caches, including legacy-only chats. */
 export async function cacheConfirmedEdit(chatId, userId, messageId, fields) {
-  if (!chatId || !userId || !messageId || !fields.editedAt || typeof indexedDB === 'undefined') return;
+  if (!fields?.editedAt) return;
+  return patchScopedMessage(chatId, userId, messageId, old => preferMessageBody(old, { ...old, ...fields }));
+}
+
+async function patchScopedMessage(chatId, userId, messageId, apply) {
+  if (!chatId || !userId || !messageId || typeof indexedDB === 'undefined') return;
   try {
     const generation = databaseGeneration;
     const db = await initOfflineDB();
@@ -815,14 +828,13 @@ export async function cacheConfirmedEdit(chatId, userId, messageId, fields) {
     const owner = userContext(userId);
     const key = `chat-messages:${owner}:${chatId}`;
     const [row, history] = await Promise.all([requestResult(modern.get(String(messageId))), requestResult(legacy.get(key))]);
-    const apply = old => preferMessageBody(old, { ...old, ...fields });
     if (row?.userId === owner && row.chatId === String(chatId)) modern.put(apply(row));
     if (Array.isArray(history) && history.some(m => m.id === messageId)) {
       legacy.put(history.map(m => m.id === messageId ? apply(m) : m), key);
     }
     await transactionComplete(tx);
   } catch (error) {
-    console.warn('Failed to cache confirmed message edit:', error);
+    console.warn('Failed to update scoped cached message:', error);
   }
 }
 

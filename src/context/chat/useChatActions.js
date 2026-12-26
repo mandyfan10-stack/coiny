@@ -72,7 +72,7 @@ export function useChatActions({
           if (compareMessages(message, anchor) > 0 || !isUnreadIncoming(message, currentUser.id)) return message;
           newlyRead += 1;
           const fields = { readForViewer: true, reads: [...new Set([...(message.reads || []), currentUser.id])] };
-          void updateCachedMessageFields(message.id, fields);
+          void updateCachedMessageFields(message.id, fields, { chatId, userId: currentUser.id });
           return { ...message, ...fields };
         });
         if (!newlyRead && typeof chat.unread_count !== 'number') return chat;

@@ -18,6 +18,30 @@ async function action(page, id, name) {
  const sheet = page.getByRole('dialog', { name: 'Действия с сообщением' });
  await sheet.getByRole('menuitem', { name, exact: true }).click();
 }
+test('receipts persist in a member’s legacy history without changing another member’s copy', async ({ page }) => {
+ await open(page);
+ await page.evaluate(async () => {
+  const ops = window.__messageOperations;
+  const { dataService } = await import('/src/services/dataLayer.js');
+  const db = await import('/src/utils/indexedDbHelper.js');
+  dataService.markMessagesAsRead = async () => false;
+  dataService.fetchUnreadChatCounts = async () => new Map();
+  const message = ops.chats.find(c => c.id === 'source').messages.find(m => m.id === 'two');
+  await db.saveCachedMessages('source', [{ ...message, reads:['earlier'], readForViewer:false }], 'self');
+  // Two members on the same browser may cache the same group message ID.
+  await db.saveCachedMessage({ ...message, reads:['member-b'], read:true, readForViewer:true }, 'source', 'member-b');
+  ops.enableRealtime(null);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ await page.evaluate(() => window.__messageOperations.emit('message_reads','INSERT',{ message_id:'two', profile_id:'self' }));
+ await expect.poll(() => page.evaluate(async () => {
+  const db = await import('/src/utils/indexedDbHelper.js');
+  const [m] = await db.getCachedMessages('source','self');
+  const [b] = await db.getCachedMessagesForChat('source', 'member-b');
+  return [[m.readForViewer, [...(m.reads || [])].sort()], [b.readForViewer, b.reads]];
+ })).toEqual([[true, ['earlier','self']], [true, ['member-b']]]);
+});
+
 test('draft text and reply survive switching, reload and edit cancellation without mixing accounts', async ({ page }) => {
  await open(page);
  await input(page).fill('Черновик первого чата');
@@ -596,4 +620,56 @@ test('a peer keeps seeing sustained typing without a broadcast per keystroke', a
   await expect(indicator).not.toHaveText('Алексей печатает...');
   expect(await page.evaluate(() => window.__messageOperations.typingEvents.at(-1))).toEqual(['self', 'source', false]);
  } finally { await peer.close(); }
+});
+
+test('a read receipt arriving before its message is rendered keeps the sender’s blue checks', async ({ page }) => {
+ await page.addInitScript(() => localStorage.setItem('operations-messages', JSON.stringify([
+  { id: 'source', name: 'Начальный чат', type: 'group', settings: {}, messages: [], members: [{ id: 'self', name: 'self' }] },
+  { id: 'target', name: 'Группа', type: 'group', settings: {}, messages: [],
+   members: ['self', 'peer', 'reader-2'].map(id => ({ id, name: id })) }
+ ])));
+ await page.goto(fixture);
+ // The fixture selects source in a mount effect; wait for its commit before navigating.
+ await expect(page.locator('.chat-header-title')).toHaveText('Начальный чат');
+ const back = page.getByRole('button', { name: 'Назад', exact: true });
+ if (await back.isVisible()) await back.click();
+ await page.locator('[data-chat-id="target"]').click();
+ await expect(page.locator('.chat-header-title')).toHaveText('Группа');
+ await expect(input(page)).toBeVisible();
+ await page.evaluate(async () => {
+  const { dataService } = await import('/src/services/dataLayer.js');
+  dataService.markMessagesAsRead = async () => false; // no automatic reads by this viewer
+  dataService.fetchUnreadChatCounts = async () => new Map();
+  window.__messageOperations.enableRealtime(null);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ await page.evaluate(async () => {
+  const control = window.__messageOperations;
+  // This device has no optimistic bubble: the outgoing message was sent elsewhere.
+  // A second group member's receipt must not make an incoming message read for us.
+  for (const [id, sender, readers] of [
+   ['other-device', 'self', ['peer', 'reader-2', 'peer']],
+   ['not-read-by-me', 'peer', ['reader-2']]
+  ]) {
+   for (const reader of readers) await control.emit('message_reads', 'INSERT', { message_id: id, profile_id: reader });
+   const row = { id, chat_id: 'target', sender_id: sender, text: id, created_at: '2026-10-19T13:00:00Z', read: false };
+   await control.emit('messages', 'INSERT', row);
+   await control.emit('messages', 'INSERT', row); // duplicate must not undo the receipt or add a bubble
+  }
+ });
+ const ownBubble = page.locator('[data-message-id="other-device"]');
+ await expect(ownBubble).toHaveCount(1);
+ await expect(ownBubble.locator('.seen-check.blue')).toBeVisible();
+ const expected = [
+  ['not-read-by-me', true, ['reader-2'], false],
+  ['other-device', true, ['peer', 'reader-2'], false]
+ ];
+ for (const source of ['memory', 'disk']) {
+  await expect.poll(() => page.evaluate(async source => {
+   const rows = source === 'memory' ? window.__messageOperations.chats.find(c => c.id === 'target').messages :
+    await (await import('/src/utils/indexedDbHelper.js')).getCachedMessagesForChat('target', 'self');
+   return (rows || []).filter(r => ['other-device', 'not-read-by-me'].includes(r.id))
+    .sort((a, b) => a.id.localeCompare(b.id)).map(r => [r.id, r.read, [...(r.reads || [])].sort(), r.readForViewer]);
+  }, source)).toEqual(expected);
+ }
 });

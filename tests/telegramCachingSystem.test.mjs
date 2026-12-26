@@ -117,7 +117,7 @@ test('useChatRealtime immediately updates IndexedDB cache on INSERT, UPDATE, and
   assert.match(useChatRealtimeCode, /saveCachedMessage\(formattedMsg,\s*newMsg\.chat_id,\s*currentUser\.id\)/);
   assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId,\s*chatId,\s*currentUser\.id\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(row\.id/);
-  assert.match(useChatRealtimeCode, /updateCachedMessageFields\(existing\.id,\s*fields\)/);
+  assert.match(useChatRealtimeCode, /updateCachedMessageFields\(existing\.id,\s*fields,\s*\{ chatId: chat\.id, userId: currentUser\.id \}\)/);
 });
 
 test('useChatActions writes optimistic and confirmed messages to cache', () => {
@@ -129,7 +129,7 @@ test('useChatActions writes optimistic and confirmed messages to cache', () => {
   assert.ok(serverAck >= 0 && serverAck < updateUi && updateUi < cleanCache);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*reactions:/);
   assert.match(useChatActionsCode, /const fields = \{ readForViewer: true/);
-  assert.match(useChatActionsCode, /updateCachedMessageFields\(message\.id, fields\)/);
+  assert.match(useChatActionsCode, /updateCachedMessageFields\(message\.id, fields, \{ chatId, userId: currentUser\.id \}\)/);
 });
 
 test('PrivateStorageImage checks media-cache before hitting Supabase storage and caches result', () => {
