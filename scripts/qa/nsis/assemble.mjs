@@ -6,6 +6,7 @@ import { copyFile, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, stat,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkLegacyUpdater } from './legacy-updater.mjs';
 import { verifyWindowsSignature } from '../../verify-windows-signature.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -37,7 +38,8 @@ async function extract(file, source, work, names) {
 const required = new Set(('Coiny.exe LICENSE LICENSES.chromium.html chrome_100_percent.pak chrome_200_percent.pak d3dcompiler_47.dll ' +
   'dxcompiler.dll dxil.dll ffmpeg.dll icudtl.dat libEGL.dll libGLESv2.dll locales resources resources.pak snapshot_blob.bin ' +
   'v8_context_snapshot.bin version vk_swiftshader.dll vk_swiftshader_icd.json vulkan-1.dll').split(' '));
-export async function inspectPayload(payload, electronVersion) {
+export async function inspectPayload(payload, electronVersion, { legacyUpdater = false, signed = false } = {}) {
+  const allowedResources = legacyUpdater ? new Set(['app.asar','app-update.yml','elevate.exe']) : new Set(['app.asar']);
   // Only prepared Electron x64 payloads, never the source tree, caches, links, or arbitrary siblings.
   const entries = await readdir(payload, { withFileTypes: true });
   if (entries.length !== required.size || entries.some(e => !required.has(e.name))) throw new Error('Unexpected packaged Electron runtime layout');
@@ -47,9 +49,9 @@ export async function inspectPayload(payload, electronVersion) {
     if (['locales', 'resources'].includes(entry.name)) {
       if (!entry.isDirectory()) throw new Error('Not a payload directory');
       const children = await readdir(file, { withFileTypes: true });
-      if (!children.length || (entry.name === 'resources' && children.length !== 1)) throw new Error('Unexpected resource count');
+      if (!children.length || (entry.name === 'resources' && children.length !== allowedResources.size)) throw new Error('Unexpected resource count');
       for (const child of children) {
-        if (!child.isFile() || !(entry.name === 'resources' ? child.name === 'app.asar' : /^[a-zA-Z0-9-]+\.pak$/.test(child.name))) throw new Error('Unexpected payload resource');
+        if (!child.isFile() || !(entry.name === 'resources' ? allowedResources.has(child.name) : /^[a-zA-Z0-9-]+\.pak$/.test(child.name))) throw new Error('Unexpected payload resource');
         size += (await stat(path.join(file, child.name))).size;
       }
     } else {
@@ -59,6 +61,10 @@ export async function inspectPayload(payload, electronVersion) {
   }
   if ((await readFile(path.join(payload, 'version'), 'utf8')).trim() !== electronVersion) throw new Error('Electron runtime version differs from the project pin');
   await assertPe(path.join(payload, 'Coiny.exe'), 0x8664);
+  if (legacyUpdater) {
+    await checkLegacyUpdater(payload, signed);
+    await assertPe(path.join(payload,'resources','elevate.exe'), 0x14c);
+  }
   return Math.ceil(size / 1024);
 }
 async function assertPe(file, machine) {
@@ -140,7 +146,7 @@ function inspectNativeUnsigned(file) {
     { env: { ...env, COINY_PENDING_PE: file }, encoding: 'utf8' }).trim().replace(/^\uFEFF/, ''));
   verifyWindowsSignature({ ...result, expectedSigned: 'false' });
 }
-export async function assemble({ payload, compilerArchive, templatesArchive, output, signing, verifyPayload }) {
+export async function assemble({ payload, compilerArchive, templatesArchive, output, signing, verifyPayload, legacyUpdater = false }) {
   if (!signing || !['unsigned-qa', 'signed'].includes(signing.mode)) throw new Error('Explicit signing mode required');
   if (signing.mode === 'signed' && (process.platform !== 'win32' || typeof signing.signAndInspect !== 'function' ||
     typeof signing.inspect !== 'function' || !/^[0-9a-f]{40}$/i.test(signing.thumbprint))) throw new Error('Signed build requires native signer and certificate pin');
@@ -149,9 +155,10 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const version = legacyConfig(pkg);
   if (!(await lstat(payload)).isDirectory()) throw new Error('Not a regular payload directory');
-  await inspectPayload(payload, pkg.devDependencies.electron);
+  const payloadOptions = { legacyUpdater, signed: signing.mode === 'signed' };
+  await inspectPayload(payload, pkg.devDependencies.electron, payloadOptions);
   // A signed build also requires the independent ASAR/PE/fuses/content verifier.
-  if (signing.mode === 'signed' && typeof verifyPayload !== 'function') throw new Error('Signed build requires an independent payload gate');
+  if ((signing.mode === 'signed' || legacyUpdater) && typeof verifyPayload !== 'function') throw new Error('Signed build requires an independent payload gate');
   const stage = await mkdtemp(path.join(tmpdir(), 'coiny-nsis-'));
   const verify = async (target, sign) => {
     if (signing.mode !== 'signed') { if (process.platform === 'win32') inspectNativeUnsigned(target); return; }
@@ -161,9 +168,10 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
   try {
     const snapshot = path.join(stage, 'payload');
     await cp(payload, snapshot, { recursive: true, dereference: false, errorOnExist: true, force: false });
-    const kib = await inspectPayload(snapshot, pkg.devDependencies.electron);
+    const kib = await inspectPayload(snapshot, pkg.devDependencies.electron, payloadOptions);
     if (verifyPayload) await verifyPayload(snapshot);
-    if (signing.mode === 'signed') await verify(path.join(snapshot, 'Coiny.exe'), false); // already signed AFTER the fuses/ASAR-resource edits
+    await verify(path.join(snapshot, 'Coiny.exe'), false);
+    if (legacyUpdater) await verify(path.join(snapshot, 'resources','elevate.exe'), false); // already signed AFTER the fuses/ASAR-resource edits
     await extract(compilerArchive, sources.compiler, stage, ['nsis-bundle']);
     await extract(templatesArchive, sources.templates, stage, ['package/templates/nsis']);
     const bundle = path.join(stage, 'nsis-bundle'), resources = path.join(bundle, 'windows'), win = process.platform === 'win32';

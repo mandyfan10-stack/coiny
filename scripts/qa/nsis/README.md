@@ -72,3 +72,12 @@ the appropriate corresponding-source/notice obligations.
 * Review release legal notices, pinned OS compatibility, release packaging,
   full root dependencies and all existing CI/release gates. Never change root
   lockfile or default release commands simply to make this QA lab pass.
+
+## Full candidate orchestration, with legacy updater resources (additional lab)
+
+The standalone adapter CLI above remains intact. For a full *mock-only* image,
+with byte-verified updater fixtures and a matching output basename, see
+`tools/windows-payload-lab/RELEASE-CANDIDATE.md`. This is a separate verified
+layout; it does not make the older unsigned helper supported for production or
+establish actual updater/elevation behavior. The production route remains
+intentionally source-gated.
