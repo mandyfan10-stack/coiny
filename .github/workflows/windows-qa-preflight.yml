@@ -1,0 +1,100 @@
+name: Isolated Windows installer preflight (no installation)
+
+on:
+  push:
+    branches:
+      - qa/windows-nsis-preflight-20261227
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coiny-windows-nsis-preflight
+  cancel-in-progress: true
+
+jobs:
+  compile-and-inspect:
+    # Not a release gate substitute; never install/launch either EXE on this runner.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      npm_config_fund: 'false'
+    steps:
+      - name: Checkout without saved credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: |
+          npm.cmd ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'Root dependency install failed' }
+          npm.cmd ci --ignore-scripts --prefix tools/windows-payload-lab
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated lab dependency install failed' }
+
+      - name: Run lab audit and local contracts
+        run: |
+          npm.cmd --prefix tools/windows-payload-lab audit --audit-level=low
+          if ($LASTEXITCODE -ne 0) { throw 'Lab dependency audit failed' }
+          npm.cmd --prefix tools/windows-payload-lab test
+          if ($LASTEXITCODE -ne 0) { throw 'Payload contracts failed' }
+          node --test tests/nsisCandidateAdapter.test.mjs tests/windowsUpgradeContract.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS adapter or upgrade harness contracts failed' }
+
+      - name: Stage four public, pinned build inputs
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          New-Item -ItemType Directory -Path $base -ErrorAction Stop | Out-Null
+          function Receive-Pinned([string]$name, [string]$url, [string]$alg, [string]$digest) {
+            $file = Join-Path $base $name
+            Invoke-WebRequest -Uri $url -OutFile $file -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $file -Algorithm $alg).Hash -ne $digest) { throw "Pin mismatch: $name" }
+          }
+          Receive-Pinned 'runtime.zip' 'https://github.com/electron/electron/releases/download/v43.8.3/electron-v43.8.3-win32-x64.zip' SHA256 '98efbd2d1c7bd44150c0aa800cd9ac5fefcefd2d44fd94958a95d6744d86c6de'
+          Receive-Pinned 'compiler.tgz' 'https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis%401.2.1/nsis-bundle-3.12.tar.gz' SHA256 '56997fdefe25e7928a1a68b4583d08b240b66cf660234053b20131a74cc082f4'
+          Receive-Pinned 'templates.tgz' 'https://registry.npmjs.org/app-builder-lib/-/app-builder-lib-26.18.0.tgz' SHA512 '971f8a92e09264771b1027f8477200702f55385934f9c314c258ceeb7b39cbccaa4b52f0d2c4469a33da5ac3f03f7cefde885961b32152f8d77a24175d98495c'
+          Receive-Pinned 'historical.exe' 'https://github.com/mandyfan10-stack/coiny/releases/download/v1.20.97/CoinGram-Setup-1.20.97.exe' SHA256 '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054'
+
+      - name: Build and verify mock Windows payload, then compile unsigned NSIS candidate
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          $runtime = Join-Path $base 'runtime.zip'
+          npm.cmd --prefix tools/windows-payload-lab run build:sample -- $runtime $base
+          if ($LASTEXITCODE -ne 0) { throw 'Mock payload construction or verification failed' }
+          $stages = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'coiny-unsigned-lab-*')
+          if ($stages.Count -ne 1) { throw 'Expected one freshly built payload' }
+          $payload = Join-Path $stages[0].FullName 'package/Coiny-win32-x64'
+          $compiler = Join-Path $base 'compiler.tgz'
+          $templates = Join-Path $base 'templates.tgz'
+          $output = Join-Path $base 'out'
+          node scripts/qa/nsis/assemble.mjs --unsigned-qa $payload $compiler $templates $output
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
+
+      - name: Verify native signature status and inspect bytes without execution
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          $name = "CoinGram-Setup-$version.exe"
+          $candidate = Join-Path $base "out/$name"
+          $legacy = Join-Path $base 'historical.exe'
+          $line = (Get-Content -Raw -LiteralPath "$candidate.sha256").Trim()
+          if ($line -cnotmatch ('^([0-9a-f]{64})  ' + [regex]::Escape($name) + '$')) { throw 'Missing or invalid compiler digest' }
+          $digest = $Matches[1]
+          $signature = Get-AuthenticodeSignature -LiteralPath $candidate
+          @{expectedSigned='false'; status=[string]$signature.Status; signerThumbprint=[string]$signature.SignerCertificate.Thumbprint; expectedThumbprint=''} |
+            ConvertTo-Json -Compress | node scripts/verify-windows-signature.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected signer or signature status' }
+          node scripts/qa/windows-upgrade.mjs --check-files $legacy $candidate $digest $version currentuser
+          if ($LASTEXITCODE -ne 0) { throw 'PE/hash preflight failed' }
+          Write-Host "Native compiler preflight passed. No installer ran, no artifacts published. Upgrade compatibility is NOT verified."

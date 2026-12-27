@@ -1,0 +1,17 @@
+{
+  "name": "coiny-windows-payload-lab",
+  "description": "Isolated unsigned packaging experiment. Never a production artifact.",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test payload.test.mjs",
+    "prebuild:sample": "npm audit --audit-level=low",
+    "build:sample": "node build-sample.mjs"
+  },
+  "dependencies": {
+    "@electron/asar": "4.3.4",
+    "@electron/packager": "20.3.1",
+    "resedit": "2.0.3"
+  }
+}
