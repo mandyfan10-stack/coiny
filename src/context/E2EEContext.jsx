@@ -12,7 +12,7 @@ import {
 import {
   savePrivateKey,
   getPrivateKey,
-  deletePrivateKey,
+  deletePrivateKeyForProfile,
   isPrivateKeyRecordCurrent,
   getCurrentE2EEDeviceId,
   saveCurrentE2EEDeviceId,
@@ -35,6 +35,10 @@ export const E2EEProvider = ({ children }) => {
   // account, even if the same account signs back in while the request runs.
   const owner = currentUser?.id;
   const visit = useRef(null);
+  const visiblePublicKey = useRef(null);
+  useLayoutEffect(() => {
+    visiblePublicKey.current = currentUser?.public_key || null;
+  }, [owner, currentUser?.public_key]);
   useLayoutEffect(() => {
     visit.current = { owner };
     setE2eePrivateKey(null);
@@ -222,26 +226,31 @@ export const E2EEProvider = ({ children }) => {
   }, [currentUser, e2eePrivateKey]);
 
   const resetE2EE = useCallback(async () => {
-    if (!currentUser) return false;
+    const scope = visit.current;
+    if (!currentUser || scope?.owner !== currentUser.id) return false;
     try {
       await dataService.deleteE2EEBackup(currentUser.id);
       await dataService.updateProfile(currentUser.id, {
         public_key: null,
         has_e2ee: false
       });
-      await deletePrivateKey(currentUser.id);
+      // A newer visit can finish fresh enrollment before this response arrives.
+      // Clean only the original local identity; never alter another visit's UI.
+      await deletePrivateKeyForProfile(currentUser.id, currentUser.public_key);
+      if (visit.current !== scope || (visiblePublicKey.current && visiblePublicKey.current !== currentUser.public_key)) return false;
 
       setE2eePrivateKey(null);
       setSharedKeysCache({});
       setIsE2EESetupRequired(true);
 
-      setCurrentUser(prev => ({
-        ...prev,
-        has_e2ee: false,
-        public_key: null
-      }));
+      setCurrentUser(prev => {
+        if (visit.current !== scope || prev?.id !== scope.owner ||
+            (prev.public_key && prev.public_key !== currentUser.public_key)) return prev;
+        return { ...prev, has_e2ee: false, public_key: null };
+      });
       return true;
     } catch (e) {
+      if (visit.current !== scope) return false;
       console.error("E2EE Reset failed:", e);
       alert("Не удалось сбросить шифрование: " + e.message);
       return false;

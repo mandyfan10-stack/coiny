@@ -113,6 +113,7 @@ export const ChatProvider = ({ children }) => {
     setChats,
     fetchChats: loader.fetchChats,
     noteConfirmedDelete: loader.noteConfirmedDelete,
+    watchConfirmedDelete: loader.watchConfirmedDelete,
     fetchStories: stories.fetchStories,
     loadActiveChatMessages: loader.loadActiveChatMessages,
     setSharedKeysCache,

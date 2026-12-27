@@ -10,6 +10,7 @@ import { ChatContext } from '../../src/context/ChatContext';
 import { useChatActions } from '../../src/context/chat/useChatActions';
 import { useChatDrafts } from '../../src/context/chat/useChatDrafts';
 import { useChatUiState } from '../../src/context/chat/useChatUiState';
+import { createDeletionJournal } from '../../src/utils/messageDeletionJournal.js';
 import { useChatRealtime } from '../../src/context/chat/useChatRealtime';
 import { dataService } from '../../src/services/dataLayer';
 import { supabase } from '../../src/supabaseClient';
@@ -91,7 +92,9 @@ function Harness() {
   setChats(previous => previous.map(chat => chat.id === 'source' ? { ...chat, type: 'personal' } : chat));
   setRealtimeEnabled(true);
  };
+ const deletions = React.useMemo(createDeletionJournal, [user.id]);
  useChatRealtime({ currentUser: realtimeEnabled ? user : null, chats, realtimeChatIds: 'source', setChats,
+  noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
   fetchChats: noop, fetchStories: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
   setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });

@@ -329,3 +329,52 @@ test('failed display replacement after camera loss retires the dead camera and n
   assert.equal(h.pc.senders.length, 0);
   assert.deepEqual(h.signals.map(s => s.payload.type), ['video-stopped']);
 });
+
+for (const stage of ['permission', 'replacement']) {
+  for (const granted of [false, true]) test(`native display end during camera ${stage} settles the one requested switch (success=${granted})`, async t => {
+    const h = setup(t, true), api = h.render();
+    const old = stream(), display = stream(), camera = stream();
+    const opening = api.toggleCallVideo();
+    h.camera[0].resolve(old); await opening;
+    const sharing = api.toggleCallScreenShare();
+    h.display[0].resolve(display); await sharing;
+    const entered = defer(), release = defer();
+    if (stage === 'replacement') {
+      h.pc.senders[0].replaceTrack = async function(next) {
+        this.track = next; entered.resolve(); await release.promise;
+      };
+    }
+    const switching = api.toggleCallVideo();
+    if (stage === 'replacement') { h.camera[1].resolve(camera); await entered.promise; }
+    const ended = display.track.onended;
+    display.track.readyState = 'ended'; ended();
+    const settle = stage === 'permission' ? h.camera[1] : release;
+    if (granted) settle.resolve(camera);
+    else settle.reject(new Error('Camera unavailable'));
+    await switching; await new Promise(resolve => setImmediate(resolve));
+    ended(); // A second queued callback must not disturb a completed switch.
+    assert.equal(h.camera.length, 2, 'one initial and one requested camera grant; no automatic third prompt');
+    assert.equal(h.options.screenStreamRef.current, null);
+    assert.equal(h.options.localVideoStreamRef.current, granted ? camera : null);
+    for (const pc of Object.values(h.options.pcsRef.current)) assert.deepEqual(pc.senders.map(s => s.track), granted ? [camera.track] : []);
+    if (granted) assert.equal(camera.track.readyState, 'live');
+    if (!granted && stage === 'replacement') assert.equal(camera.track.readyState, 'ended');
+    if (!granted || stage === 'permission') assert.deepEqual(h.signals.map(s => s.payload.targetId), ['B', 'C']);
+    else assert.equal(h.signals.length, 0, 'no late stop for a sender already carrying the camera');
+  });
+}
+
+test('native stop of a screen-only call cannot discard the first explicit camera grant', async t => {
+  const h = setup(t), api = h.render();
+  const screen = stream(), camera = stream();
+  const sharing = api.toggleCallScreenShare();
+  h.display[0].resolve(screen); await sharing;
+  const opening = api.toggleCallVideo();
+  screen.track.readyState = 'ended'; screen.track.onended();
+  h.camera[0].resolve(camera); await opening;
+  assert.equal(h.camera.length, 1);
+  assert.equal(h.options.screenStreamRef.current, null);
+  assert.equal(h.options.localVideoStreamRef.current, camera);
+  assert.equal(h.pc.senders[0].track, camera.track);
+  assert.equal(camera.track.readyState, 'live');
+});

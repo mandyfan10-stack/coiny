@@ -406,8 +406,18 @@ export function getPrivateKey(userId) {
   return getStoreValue(E2EE_KEY_STORE_NAME, userId);
 }
 
-export function deletePrivateKey(userId) {
-  return deleteStoreValue(E2EE_KEY_STORE_NAME, userId);
+export async function deletePrivateKeyForProfile(userId, expectedPublicKey) {
+  const generation = databaseGeneration;
+  const db = await initOfflineDB();
+  assertDatabaseGeneration(generation);
+  // Compare and delete in the same transaction, including across tabs.
+  const transaction = db.transaction(E2EE_KEY_STORE_NAME, 'readwrite');
+  const store = transaction.objectStore(E2EE_KEY_STORE_NAME);
+  const record = await requestResult(store.get(userId));
+  const superseded = typeof record?.publicKey === 'string' && record.publicKey !== expectedPublicKey;
+  // A legacy record without public metadata cannot be restored by a live profile.
+  if (record && !superseded) await requestResult(store.delete(userId));
+  await transactionComplete(transaction);
 }
 
 export function saveCurrentE2EEDeviceId(userId, deviceId) {
