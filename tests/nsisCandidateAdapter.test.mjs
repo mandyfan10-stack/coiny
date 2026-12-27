@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assemble, checkUnsignedEnvironment, compilerEnvironment, inspectPayload, legacyConfig, legacyGuid, sources } from '../scripts/qa/nsis/assemble.mjs';
+import { assemble, assertTemplateInputs, checkUnsignedEnvironment, compilerEnvironment, inspectPayload, legacyConfig, legacyGuid, nsisBuildPath, sourceText, sources, templateMembers } from '../scripts/qa/nsis/assemble.mjs';
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 test('lab refuses to silently drift from the legacy registry and install contract', () => {
@@ -39,4 +39,52 @@ test('source trees or unexpected files cannot become runtime payload', async () 
     await mkdir(path.join(dir, 'resources')); await writeFile(path.join(dir, '.env'), 'fake=fixture');
     await assert.rejects(inspectPayload(dir,'43.8.3'), /layout/);
   } finally { await rm(dir, { recursive:true, force:true }); }
+});
+
+test('native makensis filesystem paths are quoted using the host path separators', () => {
+  const temp=String.raw`C:\Users\RUNNER~1\AppData\Local\Temp\coiny-nsis-abc`;
+  assert.equal(nsisBuildPath(temp,'win32'), '"' + temp + '"');
+  assert.equal(nsisBuildPath('C:/Program Files/Coiny/include/StdUtils.nsh','win32'),
+    String.raw`"C:\Program Files\Coiny\include\StdUtils.nsh"`);
+  assert.equal(nsisBuildPath('/tmp/nsis setup/include/StdUtils.nsh','linux'),'"/tmp/nsis setup/include/StdUtils.nsh"');
+  assert.equal(nsisBuildPath('/tmp/nsis setup/build/icon.ico','darwin'),'"/tmp/nsis setup/build/icon.ico"');
+  for (const bad of [String.raw`C:\QA\$name`, 'C:\\bad"name','C:\\line\nname',String.raw`\\host\share\input`,
+    'C:relative','C:\\bad:stream','C:\\%temp%\\input','C:\\bad!input']) {
+    assert.throws(()=>nsisBuildPath(bad,'win32'),/Unsupported/);
+  }
+  for(const bad of ['relative/path',String.raw`/tmp/actual\backslash`,'/tmp/$variable','/tmp/"quoted"']) assert.throws(()=>nsisBuildPath(bad,'linux'),/Unsupported/);
+});
+test('all generated compiler include, icon and payload paths use native Windows separators',()=>{
+  const input={templates:String.raw`C:\Users\RUNNER~1\Templates With Space`,payload:'D:/work/pkg/payload',version:'1.20.98',kib:1024,
+    uninstall:true,platform:'win32',icon:'D:/workspace/build/icon.ico',messages:'D:/workspace/scripts/qa/nsis/messages.nsh'};
+  const generated=sourceText(input);
+  const fsLines=generated.split('\n').filter(line=>/^(?:!include |!addincludedir |!define (?:APP_BUILD_DIR|MUI_ICON|MUI_UNICON) )/.test(line));
+  assert.equal(fsLines.length,8);
+  assert.ok(fsLines.every(line=>!line.includes('/')));
+  assert.ok(generated.includes(String.raw`!include "C:\Users\RUNNER~1\Templates With Space\include\StdUtils.nsh"`));
+  assert.ok(generated.includes(String.raw`!define APP_BUILD_DIR "D:\work\pkg\payload"`));
+  assert.ok(generated.includes(String.raw`!include "D:\workspace\scripts\qa\nsis\messages.nsh"`));
+  assert.ok(generated.includes(String.raw`!define MUI_ICON "D:\workspace\build\icon.ico"`));
+  const linux=sourceText({...input,platform:'linux',templates:'/tmp/templates',payload:'/tmp/payload',icon:'/project/build/icon.ico',messages:'/project/messages.nsh'});
+  assert.ok(linux.includes('!include "/tmp/templates/include/StdUtils.nsh"'));
+  assert.ok(linux.includes('!define APP_BUILD_DIR "/tmp/payload"'));
+  // Installer-runtime Windows paths are still NSIS literals, not host paths.
+  assert.ok(linux.includes(String.raw`!define APP_INSTALLER_STORE_FILE "coingram-chat-updater\installer.exe"`));
+});
+test('missing exact template member is identified before any compiler runs',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'nsis-template-inputs-'));
+  try {
+    assert.equal(templateMembers.length,24);
+    for(const member of templateMembers) {
+      const file=path.join(dir,...member.split('/'));
+      await mkdir(path.dirname(file),{recursive:true});
+      if(member!=='include/StdUtils.nsh') await writeFile(file,member==='empty-license.txt'?'':'dummy');
+    }
+    await assert.rejects(assertTemplateInputs(dir),/Missing pinned NSIS input before compiler: package\/templates\/nsis\/include\/StdUtils.nsh/);
+    const stdUtils=path.join(dir,'include','StdUtils.nsh');
+    await writeFile(stdUtils,'');
+    await assert.rejects(assertTemplateInputs(dir),/Invalid pinned NSIS input before compiler: package\/templates\/nsis\/include\/StdUtils.nsh/);
+    await writeFile(stdUtils,'fixture');
+    await assert.doesNotReject(assertTemplateInputs(dir));
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

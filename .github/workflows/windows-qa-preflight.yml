@@ -4,12 +4,13 @@ on:
   push:
     branches:
       - qa/windows-nsis-preflight-20261227
+      - qa/windows-orchestration-20261227
 
 permissions:
   contents: read
 
 concurrency:
-  group: coiny-windows-nsis-preflight
+  group: coiny-windows-nsis-preflight-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -37,6 +38,7 @@ jobs:
           package-manager-cache: false
 
       - name: Report offline guest capability (read-only, informational)
+        if: github.ref_name == 'qa/windows-nsis-preflight-20261227'
         continue-on-error: true
         run: |
           # These are capability hints, not proof nested guests can boot. No
@@ -86,7 +88,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Lab dependency audit failed' }
           npm.cmd --prefix tools/windows-payload-lab test
           if ($LASTEXITCODE -ne 0) { throw 'Payload contracts failed' }
-          node --test tests/nsisCandidateAdapter.test.mjs tests/windowsUpgradeContract.test.mjs
+          node --test tests/nsisCandidateAdapter.test.mjs tests/windowsUpgradeContract.test.mjs tests/nsisReleaseCandidatePlan.test.mjs tests/nsisCandidateOutput.test.mjs tests/nsisArchiveReadback.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'NSIS adapter or upgrade harness contracts failed' }
 
       - name: Stage four public, pinned build inputs
@@ -104,6 +106,7 @@ jobs:
           Receive-Pinned 'historical.exe' 'https://github.com/mandyfan10-stack/coiny/releases/download/v1.20.97/CoinGram-Setup-1.20.97.exe' SHA256 '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054'
 
       - name: Build and verify mock Windows payload, then compile unsigned NSIS candidate
+        if: github.ref_name == 'qa/windows-nsis-preflight-20261227'
         run: |
           $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
           $runtime = Join-Path $base 'runtime.zip'
@@ -117,6 +120,33 @@ jobs:
           $output = Join-Path $base 'out'
           node scripts/qa/nsis/assemble.mjs --unsigned-qa $payload $compiler $templates $output
           if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
+
+      - name: Compile full mock candidate and independently read its archived payload
+        if: github.ref_name == 'qa/windows-orchestration-20261227'
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          $reader = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (!(Test-Path -LiteralPath $reader -PathType Leaf)) { throw 'Required independent archive reader is unavailable' }
+          $outer = Join-Path $base 'old-outer'
+          $old = Join-Path $base 'old-fixtures'
+          $readback = Join-Path $base 'archive-readback'
+          # Read the pinned historical setup strictly as an archive, never execute it.
+          & $reader x "-o$outer" (Join-Path $base 'historical.exe') '$PLUGINSDIR/app-64.7z' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Historical NSIS archive extraction failed' }
+          & $reader x "-o$old" (Join-Path $outer '$PLUGINSDIR/app-64.7z') 'resources/app-update.yml' 'resources/elevate.exe' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to read pinned historical resources' }
+          $output = Join-Path $base 'out'
+          node tools/windows-payload-lab/release-candidate.mjs --mock-legacy-qa (Join-Path $base 'runtime.zip') (Join-Path $base 'compiler.tgz') (Join-Path $base 'templates.tgz') $old $output
+          if ($LASTEXITCODE -ne 0) { throw 'Full QA-only build or source pin check failed' }
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          & $reader x "-o$readback" (Join-Path $output "CoinGram-Setup-$version.exe") | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'QA archive readback failed' }
+          node scripts/qa/nsis/verify-archive-readback.mjs $readback (Join-Path $output 'QA-PAYLOAD-SHA256.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Readback byte inventory mismatch' }
+          node scripts/qa/windows-upgrade.mjs --check-installed-updater $readback
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted legacy updater fixture hashes differ' }
+          node scripts/verify-electron-fuses.mjs (Join-Path $readback 'Coiny.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted payload fuse check failed' }
 
       - name: Verify native signature status and inspect bytes without execution
         run: |
@@ -134,4 +164,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected signer or signature status' }
           node scripts/qa/windows-upgrade.mjs --check-files $legacy $candidate $digest $version currentuser
           if ($LASTEXITCODE -ne 0) { throw 'PE/hash preflight failed' }
+          node scripts/qa/windows-upgrade.mjs --check-files $legacy $candidate $digest $version allusers
+          if ($LASTEXITCODE -ne 0) { throw 'Machine-scope file preflight failed' }
           Write-Host "Native compiler preflight passed. No installer ran, no artifacts published. Upgrade compatibility is NOT verified."

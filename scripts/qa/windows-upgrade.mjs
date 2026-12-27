@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { checkLegacyUpdater } from './nsis/legacy-updater.mjs';
 
 export const legacy = Object.freeze({ version: '1.20.97', bytes: 119395909,
   sha256: '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054',
@@ -59,6 +60,14 @@ export async function assertInstallDirectoryClear(directory, {attempts = 100, de
 }
 
 export async function main([mode, baseline, next, candidateSha, version, scope, ...rest]) {
+  // Current offline fixture expects the byte-identical unsigned 1.20.97 helper.
+  // Never infer its identity from the installed tree, and never execute it here.
+  // A future intentionally signed/changed helper needs its own reviewed contract.
+  if (mode === '--check-installed-updater') {
+    if (!baseline || next !== undefined) throw Error('Expected only the installed payload directory');
+    await checkLegacyUpdater(baseline, false);
+    return;
+  }
   if (mode === '--check-install-removed' && baseline && !next) { await assertInstallDirectoryClear(baseline); return; }
   if (mode === '--check-asar' && next && !candidateSha) { await verifyAsar(baseline, next); return; }
   if (!['--check-files','--run'].includes(mode) || !scope || rest.length) throw Error('Usage: windows-upgrade.mjs --check-files|--run OLD.exe NEXT.exe EXPECTED_NEXT_SHA256 NEXT_VERSION currentuser|allusers');

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createPackage } from '@electron/asar';
-import { inspectPE, validateInputs, legacy, verifyAsar, assertInstallDirectoryClear } from '../scripts/qa/windows-upgrade.mjs';
+import { inspectPE, validateInputs, legacy, main, verifyAsar, assertInstallDirectoryClear } from '../scripts/qa/windows-upgrade.mjs';
 
 const candidate = { bytes: 256, sha256: 'a'.repeat(64) };
 const inputs = {old:legacy, candidate, candidateSha:candidate.sha256, version:'1.20.98', scope:'currentuser'};
@@ -45,10 +45,26 @@ test('uninstall directory must disappear or be empty; leftover files and service
   await assert.rejects(assertInstallDirectoryClear(install, options),/left entries/);
   await rm(subdir,{recursive:true}); await assertInstallDirectoryClear(install, options);
 });
+test('installed updater parity check refuses missing/changed files and has no ignore-helper option', async t => {
+  const d=await mkdtemp(path.join(tmpdir(),'coiny-installed-updater-')); t.after(()=>rm(d,{recursive:true,force:true}));
+  const resources=path.join(d,'resources'); await mkdir(resources);
+  const check=(...extra)=>main(['--check-installed-updater',d,...extra]);
+  await assert.rejects(check(),{code:'ENOENT'});
+  await writeFile(path.join(resources,'app-update.yml'),'wrong config');
+  await assert.rejects(check(),/pin mismatch/);
+  const config='owner: mandyfan10-stack\nrepo: coiny\nprovider: github\nupdaterCacheDirName: coingram-chat-updater\n';
+  await writeFile(path.join(resources,'app-update.yml'),config);
+  await assert.rejects(check(),{code:'ENOENT'});
+  await writeFile(path.join(resources,'elevate.exe'),'not the fixture');
+  await assert.rejects(check(),/pin mismatch/);
+  await assert.rejects(check('signed'),/only the installed payload/);
+});
 test('native rehearsal is offline-only, checks the installed EXE and leaves release workflows untouched',async()=>{
   const ps=await readFile(new URL('../scripts/qa/windows-upgrade.ps1',import.meta.url),'utf8');
   assert(ps.indexOf('Disconnect the disposable guest')<ps.indexOf('Run-Installer $OldSetup'));assert.match(ps,/Run-Installer \$NewSetup "\/S \/\$Scope"/);
   assert.match(ps,/verify-electron-fuses\.mjs'\) \$exe/);assert.match(ps,/System\.AppUserModel\.ID/);
+  const sharedInstallChecks = ps.slice(ps.indexOf('function Check-Install'),ps.indexOf('function Launch-Offline'));
+  assert.match(sharedInstallChecks,/--check-installed-updater \$dir\s+if \(\$LASTEXITCODE -ne 0\) \{throw /);
   assert.match(ps,/coingram-chat-updater\\installer\.exe/);assert.match(ps,/Check-Install '1\.20\.97' \$oldPin/);assert.match(ps,/Check-Install \$Version \$CandidateSha/);
   assert.match(ps,/Get-FileHash -LiteralPath \$cache -Algorithm SHA256\)\.Hash -ne \$setupSha/);
   assert.match(ps,/Run-Installer \$uninstaller/);assert.match(ps,/--check-install-removed \$dir/);assert.doesNotMatch(ps,/Invoke-Expression|Remove-Item|--delete-app-data/i);

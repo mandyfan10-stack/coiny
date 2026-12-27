@@ -23,6 +23,36 @@ export const sources = Object.freeze({
   },
 });
 
+// Pinned npm archive does not have explicit directory records. Request each
+// static template by exact archive member, rather than relying on tar's
+// platform-specific interpretation of a directory-prefix selector.
+export const templateMembers = Object.freeze([
+  'README.md', 'include/allowOnlyOneInstallerInstance.nsh', 'assistedInstaller.nsh',
+  'common.nsh', 'include/extractAppPackage.nsh', 'include/FileAssociation.nsh',
+  'include/getProcessInfo.nsh', 'include/installer.nsh', 'installSection.nsh',
+  'include/installUtil.nsh', 'multiUser.nsh', 'multiUserUi.nsh',
+  'include/nsProcess.nsh', 'oneClick.nsh', 'include/StdUtils.nsh',
+  'include/StrContains.nsh', 'include/UAC.nsh', 'uninstaller.nsh',
+  'include/webPackage.nsh', 'installer.nsi', 'portable.nsi',
+  'empty-license.txt', 'assistedMessages.yml', 'messages.yml',
+]);
+
+async function checkInputFile(file, label, { empty = false } = {}) {
+  let info;
+  try { info = await lstat(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Missing pinned NSIS input before compiler: ' + label);
+    throw error;
+  }
+  if (!info.isFile() || (!empty && info.size === 0)) throw new Error('Invalid pinned NSIS input before compiler: ' + label);
+}
+export async function assertTemplateInputs(templates) {
+  for (const member of templateMembers) {
+    await checkInputFile(path.join(templates,...member.split('/')), 'package/templates/nsis/' + member,
+      { empty: member === 'empty-license.txt' });
+  }
+}
+
 async function hashFile(file, algorithm) {
   const hash = createHash(algorithm);
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -87,10 +117,21 @@ export function legacyConfig(pkg) {
   if (!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(pkg.version) || pkg.version.split('.').some(v => Number(v) > 65535)) throw new Error('Version cannot be represented in a Windows resource');
   return pkg.version;
 }
-function nsisString(value) {
-  // Includes and File paths are preprocessor input, not shell arguments.
-  if (/["$`\r\n]/.test(value)) throw new Error('Unsupported character in NSIS build path');
-  return '"' + value.replaceAll('\\', '/') + '"';
+export function nsisBuildPath(value, platform = process.platform) {
+  // Compiler-file/preprocessor paths are host-native and quoted, not URL paths
+  // or installer-runtime paths. NSIS uses '$' escapes, not JSON/backslash escapes.
+  if (typeof value !== 'string' || /["$`]/.test(value) || [...value].some(char => char.charCodeAt(0) < 32)) throw new Error('Unsupported character in NSIS build path');
+  if (platform === 'win32') {
+    // Native makensis include/file open paths must retain backslashes.
+    // Use local drive-qualified paths only: no UNC/devices or alternate streams.
+    const native = value.replaceAll('/','\\');
+    if (!/^[A-Za-z]:\\/.test(native) || /[:*?<>|%!]/.test(native.slice(2))) throw new Error('Unsupported native Windows NSIS build path');
+    return '"' + path.win32.normalize(native) + '"';
+  }
+  // The Linux/mac compiler uses native POSIX paths. A backslash in a real
+  // POSIX filename would be ambiguous to the NSIS parser; reject it.
+  if (!path.posix.isAbsolute(value) || value.includes('\\')) throw new Error('Unsupported native POSIX NSIS build path');
+  return '"' + value + '"';
 }
 const flags = { updated: 'isUpdated', 'force-run': 'isForceRun', 'keep-shortcuts': 'isKeepShortcuts', 'no-desktop-shortcut': 'isNoDesktopShortcut',
   'delete-app-data': 'isDeleteAppData', allusers: 'isForAllUsers', currentuser: 'isForCurrentUser' };
@@ -98,9 +139,12 @@ function flagMacros() {
   return Object.entries(flags).map(([flag, name]) =>
     '!macro _' + name + ' _a _b _t _f\n  ${StdUtils.TestParameter} $R9 "' + flag + '"\n  StrCmp "$R9" "true" `${_t}` `${_f}`\n!macroend\n!define ' + name + ' `"" ' + name + ' ""`').join('\n');
 }
-function sourceText({ templates, payload, version, kib, uninstall }) {
+export function sourceText({ templates, payload, version, kib, uninstall, platform = process.platform,
+  icon = path.join(root, 'build/icon.ico'), messages = path.join(here, 'messages.nsh') }) {
+  const hostPath = platform === 'win32' ? path.win32 : path.posix;
+  const quote = value => nsisBuildPath(value, platform);
   // Compiler-side capture of a full standalone uninstaller, not a byte-pattern heuristic.
-  const capture = process.platform === 'win32' ? 'cmd.exe /D /C copy /B "%1" detached.exe' : 'cp "%1" detached.exe';
+  const capture = platform === 'win32' ? 'cmd.exe /D /C copy /B "%1" detached.exe' : 'cp "%1" detached.exe';
   return [
     'Unicode true', 'OutFile ' + (uninstall ? 'intermediate.exe' : 'candidate.exe'), 'SetCompressor zlib',
     'VIProductVersion ' + version + '.0', 'VIAddVersionKey "ProductName" "Coiny"', 'VIAddVersionKey "FileDescription" "Coiny"',
@@ -113,16 +157,16 @@ function sourceText({ templates, payload, version, kib, uninstall }) {
     '!define SHORTCUT_NAME Coiny', '!define MULTIUSER_INSTALLMODE_ALLOW_ELEVATION', '!define INSTALL_MODE_PER_ALL_USERS_REQUIRED',
     '!define allowToChangeInstallationDirectory', '!define RECREATE_DESKTOP_SHORTCUT',
     '!define APP_64', '!define APP_64_UNPACKED_SIZE ' + kib, '!define ESTIMATED_SIZE ' + kib,
-    '!define APP_BUILD_DIR ' + nsisString(payload), '!define UNINSTALLER_OUT_FILE "detached.exe"',
-    '!define MUI_ICON ' + nsisString(path.join(root, 'build/icon.ico')), '!define MUI_UNICON ' + nsisString(path.join(root, 'build/icon.ico')),
-    '!addincludedir ' + nsisString(templates), '!addincludedir ' + nsisString(path.join(templates, 'include')),
-    '!include ' + nsisString(path.join(templates, 'include/StdUtils.nsh')), flagMacros(),
-    '!include ' + nsisString(path.join(here, 'messages.nsh')),
+    '!define APP_BUILD_DIR ' + quote(payload), '!define UNINSTALLER_OUT_FILE "detached.exe"',
+    '!define MUI_ICON ' + quote(icon), '!define MUI_UNICON ' + quote(icon),
+    '!addincludedir ' + quote(templates), '!addincludedir ' + quote(hostPath.join(templates, 'include')),
+    '!include ' + quote(hostPath.join(templates, 'include', 'StdUtils.nsh')), flagMacros(),
+    '!include ' + quote(messages),
     // APP_BUILD_DIR uses native File /r and does not populate the normal updater cache; preserve that behavior explicitly.
     '!macro customInstall', '${If} $installMode == "all"', 'SetShellVarContext current', '${EndIf}',
     '!insertmacro copyFile "$EXEPATH" "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"', '${If} $installMode == "all"', 'SetShellVarContext all', '${EndIf}', '!macroend',
     ...(uninstall ? ['!define BUILD_UNINSTALLER', "!uninstfinalize '" + capture + "' = 0"] : []),
-    '!include ' + nsisString(path.join(templates, 'installer.nsi')), '',
+    '!include ' + quote(hostPath.join(templates, 'installer.nsi')), '',
   ].join('\n');
 }
 export function compilerEnvironment(env, resources) {
@@ -173,12 +217,17 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
     await verify(path.join(snapshot, 'Coiny.exe'), false);
     if (legacyUpdater) await verify(path.join(snapshot, 'resources','elevate.exe'), false); // already signed AFTER the fuses/ASAR-resource edits
     await extract(compilerArchive, sources.compiler, stage, ['nsis-bundle']);
-    await extract(templatesArchive, sources.templates, stage, ['package/templates/nsis']);
+    await extract(templatesArchive, sources.templates, stage, templateMembers.map(name => 'package/templates/nsis/' + name));
     const bundle = path.join(stage, 'nsis-bundle'), resources = path.join(bundle, 'windows'), win = process.platform === 'win32';
     if (!win && !['linux','darwin'].includes(process.platform)) throw new Error('Unsupported NSIS host');
     const compiler = win ? path.join(resources, 'Bin/makensis.exe') :
       path.join(bundle, process.platform === 'darwin' ? 'mac' : 'linux', process.arch, 'makensis');
-    const templates = path.join(stage, 'package/templates/nsis');
+    const templates = path.join(stage, 'package', 'templates', 'nsis');
+    await assertTemplateInputs(templates);
+    await checkInputFile(compiler, 'native makensis');
+    await checkInputFile(path.join(root,'build','icon.ico'), 'build/icon.ico');
+    await checkInputFile(path.join(here,'messages.nsh'), 'messages.nsh');
+    console.log(`Pinned NSIS inputs present: ${templateMembers.length} template files, icon, messages and native compiler; host ${process.platform}.`);
     for (const uninstall of [true, false]) {
       await writeFile(path.join(templates, 'candidate.nsi'), sourceText({ templates, payload: snapshot, version, kib, uninstall }));
       execFileSync(compiler, [win ? '/NOCONFIG' : '-NOCONFIG', win ? '/V2' : '-V2', 'candidate.nsi'], {

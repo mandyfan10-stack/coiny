@@ -111,3 +111,20 @@ for every verified input member. Extract the built candidate in a fresh
 scratch directory without executing it, then check every manifest path's
 bytes with a separate archive reader. This QA-only inventory is not a
 release asset or proof of native installer behavior.
+
+The wrapper stages the complete output in a temporary sibling directory before
+exposing it at the requested destination. The destination must be new, and its
+filesystem must support same-volume hard links (e.g. NTFS). The QA warning and
+digest files are linked first and the installer last. On failure it removes
+only links it created; a pre-existing directory or unrelated file is never
+recursively removed. This is staging hygiene, not evidence of a native upgrade.
+
+Pushing reviewed source specifically to `qa/windows-orchestration-20261227`
+runs the separate Windows compile-and-readback lane. It downloads the pinned
+public archives, extracts only the two legacy resource fixtures, builds the
+full mock installer on the native compiler, compares each of 77 archived
+payload members with the pre-assembly digest inventory and checks the eight
+remaining installer-only filenames. It checks the extracted EXE fuses and
+the final unsigned installer status. Both scope arguments are validated in
+**file preflight mode only**. No installer is run or uploaded, no release
+credentials are provided, and no release or deployment is triggered.

@@ -38,6 +38,10 @@ function Check-Install($v, $setupSha) {
     if (-not (Test-Path -LiteralPath $pkg -PathType Leaf) -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing installed payload.' }
     & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-asar $pkg $v
     if ($LASTEXITCODE -ne 0) {throw 'Installed app.asar version/identity verification failed.'}
+    # Both the old install and this unsigned parity fixture must carry the
+    # actual updater resources, not just NSIS's cache of the installer itself.
+    & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-installed-updater $dir
+    if ($LASTEXITCODE -ne 0) {throw 'Installed updater configuration or helper differs from the compatibility fixture.'}
     if ((Get-ItemPropertyValue -LiteralPath "$hive\$reg" -Name InstallLocation) -ne $dir) {throw 'Custom installation path changed.'}
     $other = if ($hive -eq 'HKCU:') {'HKLM:'} else {'HKCU:'}
     if ((Test-Path -LiteralPath "$other\$reg") -or (Test-Path -LiteralPath "$other\$arp")) {throw 'Wrong or duplicated install scope.'}

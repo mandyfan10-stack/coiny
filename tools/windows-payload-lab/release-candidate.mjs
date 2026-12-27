@@ -12,6 +12,7 @@ import { verifyPreparedPayload } from './prepare-payload.mjs';
 import { labManifest, labPackagerMetadata, viteEnvironment } from './manifest.mjs';
 import { assemble, checkUnsignedEnvironment } from '../../scripts/qa/nsis/assemble.mjs';
 import { restoreLegacyUpdater } from '../../scripts/qa/nsis/legacy-updater.mjs';
+import { publishPreparedOutput } from './output-transaction.mjs';
 import { nativeSigning } from './native-signer.mjs';
 import { productionEnvironment, requireProductionApproval, signingPlan } from './release-plan.mjs';
 
@@ -47,36 +48,39 @@ export async function buildCandidate({ mode, zipPath, compilerArchive, templates
   if (!isProd && /(^|[\\/])(?:release|dist-electron)(?:[\\/]|$)/i.test(output)) throw new Error('Mock candidate cannot stage into release output');
   const working = await fs.mkdtemp(path.join(tmpdir(),'coiny-installer-orchestration-'));
   try {
-    await fs.mkdir(output); // reserve a new path; no overwrite into prior release
-    // QA label precedes all candidate artifacts.
-    if (!isProd) await fs.writeFile(path.join(output,'QA-ONLY-DO-NOT-PUBLISH.txt'),
-      'Disposable mock Windows build with historical updater helper. Do not publish, install on real user PCs, or treat as release parity.\n',{flag:'wx'});
-    // Isolate packager dependencies and Vite from the parent signing/QA env.
-    const buildMode = isProd?'production':'mock';
-    const prepareScript = fileURLToPath(new URL('./prepare-payload.mjs',import.meta.url));
-    execFileSync(process.execPath,[prepareScript,path.resolve(zipPath),working,buildMode],
-      {cwd:root,env:environment,stdio:'inherit'});
-    const manifest = labManifest(pkg), metadata = labPackagerMetadata(manifest);
-    const stage = path.join(working,'stage'), payload=path.join(working,'package','Coiny-win32-x64');
-    if (isProd) throw new Error('Vetted production updater helper required; historical fixture is QA-only.');
-    await restoreLegacyUpdater({payload,extractedOld:path.resolve(oldResources)});
-    const signed = signing.mode === 'signed';
-    if (signed) {
-      // Sign only the already verified app image and pinned updater helper.
-      // No modifications after signing. The assembler signs detached uninstaller
-      // before embedding it and the final installation EXE after compilation.
-      for (const file of ['Coiny.exe','resources/elevate.exe']) await signing.signAndInspect(path.join(payload,file));
-    }
-    await verifyPreparedPayload(payload,stage,manifest,metadata,signed);
-    const verifiedBytes = await treeDigest(payload);
-    const result = await assemble({payload,compilerArchive,templatesArchive,output,signing,legacyUpdater:true,
-      verifyPayload: async candidate => {
-        await verifyPreparedPayload(candidate,stage,manifest,metadata,signed);
-        assert.deepEqual(await treeDigest(candidate),verifiedBytes,'Payload changed between verification and assembly');
-      }});
-    if (!isProd) await fs.writeFile(path.join(output,'QA-PAYLOAD-SHA256.json'),
-      JSON.stringify(Object.fromEntries(Object.entries(verifiedBytes).sort(([a],[b])=>a.localeCompare(b))),null,2)+'\n',{flag:'wx'});
-    return {...result, payloadFiles:Object.keys(verifiedBytes).length, historicalUpdaterFixture:true, production:isProd};
+    const basename = 'CoinGram-Setup-' + pkg.version + '.exe';
+    const files = [...(isProd ? [] : ['QA-ONLY-DO-NOT-PUBLISH.txt','QA-PAYLOAD-SHA256.json']),basename+'.sha256',basename];
+    return await publishPreparedOutput(output, files, async staged => {
+      // QA label precedes all candidate artifacts.
+      if (!isProd) await fs.writeFile(path.join(staged,'QA-ONLY-DO-NOT-PUBLISH.txt'),
+        'Disposable mock Windows build with historical updater helper. Do not publish, install on real user PCs, or treat as release parity.\n',{flag:'wx'});
+      // Isolate packager dependencies and Vite from the parent signing/QA env.
+      const buildMode = isProd?'production':'mock';
+      const prepareScript = fileURLToPath(new URL('./prepare-payload.mjs',import.meta.url));
+      execFileSync(process.execPath,[prepareScript,path.resolve(zipPath),working,buildMode],
+        {cwd:root,env:environment,stdio:'inherit'});
+      const manifest = labManifest(pkg), metadata = labPackagerMetadata(manifest);
+      const stage = path.join(working,'stage'), payload=path.join(working,'package','Coiny-win32-x64');
+      if (isProd) throw new Error('Vetted production updater helper required; historical fixture is QA-only.');
+      await restoreLegacyUpdater({payload,extractedOld:path.resolve(oldResources)});
+      const signed = signing.mode === 'signed';
+      if (signed) {
+        // Sign only the already verified app image and pinned updater helper.
+        // No modifications after signing. The assembler signs detached uninstaller
+        // before embedding it and the final installation EXE after compilation.
+        for (const file of ['Coiny.exe','resources/elevate.exe']) await signing.signAndInspect(path.join(payload,file));
+      }
+      await verifyPreparedPayload(payload,stage,manifest,metadata,signed);
+      const verifiedBytes = await treeDigest(payload);
+      const result = await assemble({payload,compilerArchive,templatesArchive,output:staged,signing,legacyUpdater:true,
+        verifyPayload: async candidate => {
+          await verifyPreparedPayload(candidate,stage,manifest,metadata,signed);
+          assert.deepEqual(await treeDigest(candidate),verifiedBytes,'Payload changed between verification and assembly');
+        }});
+      if (!isProd) await fs.writeFile(path.join(staged,'QA-PAYLOAD-SHA256.json'),
+        JSON.stringify(Object.fromEntries(Object.entries(verifiedBytes).sort(([a],[b])=>a.localeCompare(b))),null,2)+'\n',{flag:'wx'});
+      return {...result, target:path.join(output,basename), payloadFiles:Object.keys(verifiedBytes).length, historicalUpdaterFixture:true, production:isProd};
+    });
   } finally { await fs.rm(working,{recursive:true,force:true}); }
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
