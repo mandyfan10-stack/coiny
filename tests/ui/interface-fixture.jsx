@@ -115,7 +115,7 @@ function Harness() {
     resetPasswordForEmail: identifier => action('recovery', { identifier }) }}>
     <E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: privateKey, isE2EESetupRequired: setupRequired,
       setupE2EE: async password => { await action('setup', { password }); setSetupRequired(false); return { success: true }; },
-      unlockE2EE: async password => { await action('unlock', { password }); setPrivateKey({}); return true; }, resetE2EE: noop }}>
+      unlockE2EE: async password => { await action('unlock', { password }); setPrivateKey({}); return { success: true }; }, resetE2EE: noop }}>
       <ChatContext.Provider value={value}>
         <CallContext.Provider value={calls}>
           {surface === 'auth' ? <AuthScreen /> : <>

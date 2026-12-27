@@ -23,6 +23,11 @@ const getPasswordStrength = (pass) => {
 
 export default function E2EESetupModal() {
   const { currentUser, authLoading } = useAuth();
+  if (authLoading || !currentUser) return null;
+  return <EnrollmentForm key={currentUser.id} currentUser={currentUser} />;
+}
+
+function EnrollmentForm({ currentUser }) {
   const {
     isE2EESetupRequired,
     e2eePrivateKey,
@@ -44,9 +49,7 @@ export default function E2EESetupModal() {
   const [loading, setLoading] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
-  if (authLoading || !currentUser) return null;
-
-  const needsSetup = isE2EESetupRequired;
+  const needsSetup = !currentUser.has_e2ee && isE2EESetupRequired;
   const needsUnlock = currentUser.has_e2ee && !e2eePrivateKey;
 
   if (!needsSetup && !needsUnlock) return null;
@@ -75,6 +78,10 @@ export default function E2EESetupModal() {
     if (result && result.success) {
       setPassword('');
       setConfirmPassword('');
+    } else if (result?.reason === 'enrolled-local-storage') {
+      setPassword('');
+      setConfirmPassword('');
+      setError('Шифрование уже настроено. Освободите место или разрешите локальное хранилище, затем введите тот же пароль.');
     } else {
       setError('Не удалось настроить шифрование. Попробуйте еще раз.');
     }
@@ -90,13 +97,19 @@ export default function E2EESetupModal() {
     }
 
     setLoading(true);
-    const success = await unlockE2EE(password, false);
+    const result = await unlockE2EE(password, false);
     setLoading(false);
 
-    if (success) {
+    if (result?.success) {
       setPassword('');
+    } else if (result?.reason === 'profile-incomplete') {
+      setError('Не удалось загрузить данные шифрования профиля. Обновите страницу и попробуйте ещё раз.');
+    } else if (result?.reason === 'backup-unavailable') {
+      setError('Не удалось загрузить резервную копию. Проверьте соединение и попробуйте ещё раз.');
+    } else if (result?.reason === 'local-storage') {
+      setError('Не удалось сохранить ключ на устройстве. Проверьте свободное место и доступ к локальному хранилищу.');
     } else {
-      setError('Неверный пароль. Пожалуйста, попробуйте снова.');
+      setError('Не удалось разблокировать историю. Проверьте пароль шифрования и повторите попытку.');
     }
   };
 

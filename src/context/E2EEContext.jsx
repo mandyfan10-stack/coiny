@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAuth } from './AuthContext';
 import { dataService } from '../services/dataLayer';
 import {
@@ -31,6 +31,17 @@ export const E2EEProvider = ({ children }) => {
   const [isE2EESetupRequired, setIsE2EESetupRequired] = useState(false);
   const [currentDeviceId, setCurrentDeviceId] = useState(null);
 
+  // An operation from a previous visit must never unlock or update a later
+  // account, even if the same account signs back in while the request runs.
+  const owner = currentUser?.id;
+  const visit = useRef(null);
+  useLayoutEffect(() => {
+    visit.current = { owner };
+    setE2eePrivateKey(null);
+    setSharedKeysCache({});
+    return () => { visit.current = null; };
+  }, [owner]);
+
   // Monitor currentUser E2EE setup requirements
   useEffect(() => {
     if (currentUser) {
@@ -50,6 +61,8 @@ export const E2EEProvider = ({ children }) => {
 
   // Load secure E2EE private key from IndexedDB on startup
   useEffect(() => {
+    const scope = visit.current;
+    let active = true;
     const tryRestorePrivateKey = async () => {
       if (currentUser && currentUser.has_e2ee && !e2eePrivateKey) {
         try {
@@ -81,7 +94,7 @@ export const E2EEProvider = ({ children }) => {
             }
           }
 
-          if (restoredKey) {
+          if (active && visit.current === scope && restoredKey) {
             setE2eePrivateKey(restoredKey);
             console.log("E2EE Private Key loaded securely from IndexedDB.");
           }
@@ -91,6 +104,7 @@ export const E2EEProvider = ({ children }) => {
       }
     };
     tryRestorePrivateKey();
+    return () => { active = false; };
   }, [currentUser, e2eePrivateKey]);
 
   useEffect(() => {
@@ -106,7 +120,8 @@ export const E2EEProvider = ({ children }) => {
   }, [currentUser]);
 
   const setupE2EE = useCallback(async (password) => {
-    if (!currentUser) return null;
+    const scope = visit.current;
+    if (!currentUser || currentUser.has_e2ee || scope?.owner !== currentUser.id) return null;
     try {
       // 1. Generate keys (extractable = true for backup phase)
       const keyPair = await generateE2EEKeyPair();
@@ -114,16 +129,7 @@ export const E2EEProvider = ({ children }) => {
       const encryptedPrivKeyStr = await backupPrivateKey(keyPair.privateKey, password, recoveryCode);
       const pubKeyStr = await exportPublicKey(keyPair.publicKey);
 
-      // 2. Write backup to secure user_private_keys table
-      await dataService.saveE2EEBackup(currentUser.id, encryptedPrivKeyStr);
-
-      // 3. Update profile public key
-      await dataService.updateProfile(currentUser.id, {
-        public_key: pubKeyStr,
-        has_e2ee: true
-      });
-
-      // 4. Create secure non-extractable instance of private key for memory & IndexedDB
+      // Prepare the non-extractable runtime handle before publishing either remote write.
       const jwkStr = await window.crypto.subtle.exportKey('jwk', keyPair.privateKey);
       const securePrivKey = await window.crypto.subtle.importKey(
         'jwk',
@@ -133,29 +139,42 @@ export const E2EEProvider = ({ children }) => {
         ['deriveKey', 'deriveBits']
       );
 
-      // 5. Store securely
-      await savePrivateKey(currentUser.id, securePrivKey, pubKeyStr);
-      setE2eePrivateKey(securePrivKey);
-      setIsE2EESetupRequired(false);
+      if (visit.current !== scope) return null;
+      await dataService.saveE2EEBackup(currentUser.id, encryptedPrivKeyStr);
+      if (visit.current !== scope) return null;
+      await dataService.updateProfile(currentUser.id, {
+        public_key: pubKeyStr, has_e2ee: true
+      });
+      if (visit.current !== scope) return null;
 
-      setCurrentUser(prev => ({
-        ...prev,
-        has_e2ee: true,
-        public_key: pubKeyStr
-      }));
+      // Both remote writes have succeeded. Even if the local cache is full,
+      // never offer to generate another identity for this confirmed profile.
+      let stored = true;
+      try { await savePrivateKey(currentUser.id, securePrivKey, pubKeyStr); }
+      catch { stored = false; }
+      if (visit.current !== scope) return null;
+      setIsE2EESetupRequired(false);
+      setCurrentUser(prev => visit.current === scope && prev?.id === currentUser.id ? ({
+        ...prev, has_e2ee: true, public_key: pubKeyStr
+      }) : prev);
+      if (!stored) return { success: false, reason: 'enrolled-local-storage' };
+      setE2eePrivateKey(securePrivKey);
       return { success: true, recoveryCode };
-    } catch (e) {
-      console.error("E2EE Setup failed:", e);
-      alert("Не удалось настроить шифрование: " + e.message);
+    } catch {
       return null;
     }
   }, [currentUser, setCurrentUser]);
 
   const unlockE2EE = useCallback(async (passwordOrCode, isRecovery = false) => {
-    if (!currentUser) return false;
+    const scope = visit.current;
+    if (!currentUser || scope?.owner !== currentUser.id) return { success: false, reason: 'session' };
+    if (!currentUser.public_key) return { success: false, reason: 'profile-incomplete' };
+    let reason = 'backup-unavailable';
     try {
       const encryptedPrivKeyStr = await dataService.getE2EEBackup(currentUser.id);
-      if (!encryptedPrivKeyStr) return false;
+      if (!encryptedPrivKeyStr) return { success: false, reason };
+      if (visit.current !== scope) return { success: false, reason: 'session' };
+      reason = 'unlock-failed';
 
       // 1. Decrypt private key
       const decryptedKey = await restorePrivateKey(encryptedPrivKeyStr, passwordOrCode, isRecovery);
@@ -171,12 +190,14 @@ export const E2EEProvider = ({ children }) => {
       );
 
       // 3. Store securely in IndexedDB and memory
+      if (visit.current !== scope) return { success: false, reason: 'session' };
+      reason = 'local-storage';
       await savePrivateKey(currentUser.id, securePrivKey, currentUser.public_key);
+      if (visit.current !== scope) return { success: false, reason: 'session' };
       setE2eePrivateKey(securePrivKey);
-      return true;
-    } catch (e) {
-      console.error("E2EE Unlock failed (wrong password/recovery code?):", e);
-      return false;
+      return { success: true };
+    } catch {
+      return { success: false, reason };
     }
   }, [currentUser]);
 
