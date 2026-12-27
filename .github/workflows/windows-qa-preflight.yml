@@ -36,6 +36,43 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
+      - name: Report offline guest capability (read-only, informational)
+        continue-on-error: true
+        run: |
+          # These are capability hints, not proof nested guests can boot. No
+          # enabling features, VM creation, network or firewall changes.
+          try {
+            Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
+              Select-Object Caption, Version, BuildNumber, OSArchitecture |
+              Format-List | Out-Host
+            Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID |
+              Select-Object EditionID | Format-List | Out-Host
+          } catch { Write-Host 'Windows edition query unavailable.' }
+          try {
+            Get-CimInstance Win32_ComputerSystem -ErrorAction Stop |
+              Select-Object HypervisorPresent | Format-List | Out-Host
+            Get-CimInstance Win32_Processor -ErrorAction Stop |
+              Select-Object VMMonitorModeExtensions, VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions |
+              Format-List | Out-Host
+          } catch { Write-Host 'Virtualization capability query unavailable.' }
+          foreach ($feature in @('Microsoft-Hyper-V-All','Microsoft-Hyper-V-Hypervisor','Containers-DisposableClientVM')) {
+            try {
+              $state = Get-WindowsOptionalFeature -Online -FeatureName $feature -ErrorAction Stop
+              if ($null -eq $state) { Write-Host "${feature}: not returned" }
+              else { Write-Host ("${feature}: " + $state.State) }
+            } catch { Write-Host "${feature}: unavailable or query unsupported" }
+          }
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            try {
+              Get-WindowsFeature -Name Hyper-V -ErrorAction Stop |
+                Select-Object Name, InstallState | Format-List | Out-Host
+            } catch { Write-Host 'Windows Server Hyper-V role query unavailable.' }
+          }
+          Write-Host ('Get-VM cmdlet present: ' + [bool](Get-Command Get-VM -ErrorAction SilentlyContinue))
+          Write-Host ('Windows Sandbox CLI (wsb) present: ' + [bool](Get-Command wsb.exe -CommandType Application -ErrorAction SilentlyContinue))
+          Write-Host ('Windows Sandbox executable present: ' + (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32/WindowsSandbox.exe') -PathType Leaf))
+          Write-Host 'Capability information only; offline guest isolation and native upgrade remain unverified.'
+
       - name: Install locked dependencies without lifecycle scripts
         run: |
           npm.cmd ci --ignore-scripts

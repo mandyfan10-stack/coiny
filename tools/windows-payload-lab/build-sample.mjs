@@ -7,9 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
 import { getRawHeader, extractFile, listPackage, statFile } from '@electron/asar';
-import { NtExecutable, NtExecutableResource } from 'resedit';
+import { NtExecutable, NtExecutableResource, Resource } from 'resedit';
 import applyFuses from '../../scripts/apply-electron-fuses.cjs';
-import { runtime, labManifest, sha256, verifyZip, verifyIntegrityEntry, noDotEnv, viteEnvironment } from './manifest.mjs';
+import { runtime, labManifest, labPackagerMetadata, sha256, verifyZip, verifyIntegrityEntry, noDotEnv, viteEnvironment } from './manifest.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const [zipPath, workParent = tmpdir(), ...extra] = process.argv.slice(2);
@@ -33,15 +33,21 @@ execFileSync(process.execPath, [path.join(root,'node_modules/vite/bin/vite.js'),
 await fs.copyFile(path.join(root,manifest.main),path.join(stage,manifest.main));
 await fs.writeFile(path.join(stage,'package.json'),JSON.stringify(manifest));
 
+const metadata = labPackagerMetadata(manifest);
 const [out] = await packager({ dir:stage, out:path.join(work,'package'), platform:'win32', arch:'x64',
-  name:'Coiny', executableName:'Coiny', appVersion:manifest.version, electronVersion:runtime.version,
-  electronZipDir:zipDir, asar:true, prune:false, icon:path.join(root,'build/icon.ico'),
-  win32metadata:{ProductName:'Coiny'} });
+  ...metadata, electronZipDir:zipDir, asar:true, prune:false, icon:path.join(root,'build/icon.ico') });
 await applyFuses({packager:{appInfo:{productFilename:'Coiny'}},electronPlatformName:'win32',appOutDir:out});
 const exe = path.join(out,'Coiny.exe'), asar = path.join(out,'resources','app.asar');
 execFileSync(process.execPath,[path.join(root,'scripts/verify-electron-fuses.mjs'),exe],{stdio:'inherit'});
 const resources = NtExecutableResource.from(NtExecutable.from(await fs.readFile(exe))).entries;
 verifyIntegrityEntry(resources,sha256(getRawHeader(asar).headerString));
+const versionInfos = Resource.VersionInfo.fromEntries(resources);
+assert.equal(versionInfos.length, 1, 'Expected one Windows VERSIONINFO resource');
+const languages = versionInfos[0].getAllLanguagesForStringValues();
+assert.equal(languages.length, 1, 'Expected one Windows VERSIONINFO string language');
+const actualMetadata = versionInfos[0].getStringValues(languages[0]);
+for (const [k,v] of Object.entries(metadata.win32metadata))
+  assert.equal(actualMetadata[k],v,`Unexpected Windows VERSIONINFO ${k}`);
 assert.deepEqual(await fs.readdir(path.join(out,'resources')),['app.asar']);
 assert.deepEqual(JSON.parse(extractFile(asar,'package.json').toString('utf8')),manifest);
 

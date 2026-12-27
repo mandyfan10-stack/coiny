@@ -22,6 +22,17 @@ export function labManifest(pkg) {
   return { name: pkg.name, version: pkg.version, type: pkg.type, main: pkg.main };
 }
 
+// All metadata that packager would otherwise infer from an ancestor package.json.
+// The official v1.20.97 Coiny.exe retained Electron's original CompanyName
+// "GitHub, Inc." in VERSIONINFO. Preserve that resource, not a publisher claim:
+// it is independent of the app manifest, app ID and any Authenticode signer.
+export function labPackagerMetadata(manifest) {
+  return {
+    name: 'Coiny', executableName: 'Coiny', appVersion: manifest.version, electronVersion: runtime.version,
+    win32metadata: { ProductName: 'Coiny', CompanyName: 'GitHub, Inc.' },
+  };
+}
+
 export function verifyZip(digest, declared) {
   assert.equal(declared?.[runtime.zip], runtime.sha256, 'Unexpected official npm checksum');
   assert.equal(digest, runtime.sha256, 'Wrong Electron Windows archive');
