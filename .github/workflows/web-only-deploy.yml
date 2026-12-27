@@ -1,0 +1,283 @@
+name: One-shot audited web-only Pages candidate
+
+on:
+  push:
+    branches:
+      - deploy/web-v1.20.98-20261227
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coiny-web-only-v1-20-98
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  PAGES_EXPECTED_HEAD: fef2784a988dd5ecc41acf5aa77abfcbd90e3298
+  STAGING_REF: refs/heads/qa/web-pages-stage-20261227
+
+jobs:
+  validate:
+    name: Audit and validate web graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: node scripts/web-only-deploy.mjs source
+      - run: npm ci
+      - name: Audit all actual web build dependencies
+        run: npm audit --audit-level=low
+      - name: Audit web runtime dependencies
+        run: npm audit --omit=dev --audit-level=low
+      - run: npm run release:verify -- v1.20.98
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Unit tests (three native-only tool cases out of web scope)
+        run: |
+          node --experimental-strip-types --test --test-concurrency=4 \
+            --test-skip-pattern='^(modern glob cancellation and legacy callback cleanup both retain their contracts|the packager can require modern ASAR and preserve dotfiles, Unicode names and unpacked files|legacy Windows cleanup detects backslash patterns and normalizes async and sync traversal)$' \
+            tests/*.test.mjs
+
+  live-qa:
+    name: Mandatory isolated live QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: validate
+    concurrency:
+      group: coingram-live-e2e-shared-accounts
+      cancel-in-progress: false
+    env:
+      VITE_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.QA_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_TENOR_API_KEY: ${{ secrets.VITE_TENOR_API_KEY }}
+      VITE_ALLOW_MOCK: 'false'
+      VITE_MOCK: 'false'
+      VITE_FORCE_MOCK: 'false'
+      E2E_BASE_URL: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: node scripts/web-only-deploy.mjs source
+      - name: Require separate QA and production targets
+        env:
+          PROD_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          PROD_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: node scripts/check-live-qa.mjs targets
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Build isolated QA client
+        run: |
+          npm run build
+          node scripts/check-live-qa.mjs artifact
+      - name: Run and require all four live cases without raw artifacts
+        env:
+          COINY_MANDATORY_LIVE_E2E: 'true'
+          E2E_USER_A: ${{ secrets.QA_E2E_USER_A }}
+          E2E_PASSWORD_A: ${{ secrets.QA_E2E_PASSWORD_A }}
+          E2E_ENCRYPTION_PASSWORD_A: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_A }}
+          E2E_USER_B: ${{ secrets.QA_E2E_USER_B }}
+          E2E_PASSWORD_B: ${{ secrets.QA_E2E_PASSWORD_B }}
+          E2E_ENCRYPTION_PASSWORD_B: ${{ secrets.QA_E2E_ENCRYPTION_PASSWORD_B }}
+        run: |
+          node scripts/check-live-qa.mjs accounts
+          npx playwright test \
+            tests/e2e/two-user-call.spec.mjs \
+            tests/e2e/two-user-read-receipt.spec.mjs \
+            tests/e2e/reaction-drawer-layout.spec.mjs
+
+  mock-ui:
+    name: Targeted enrollment and mock browser regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: validate
+    env:
+      VITE_ALLOW_MOCK: 'true'
+      VITE_SUPABASE_URL: 'your-supabase-project-url'
+      VITE_SUPABASE_PUBLISHABLE_KEY: 'your-supabase-publishable-key'
+      VITE_SUPABASE_ANON_KEY: 'your-supabase-anon-key'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: node scripts/web-only-deploy.mjs source
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run build
+      - run: npx playwright test --config playwright.ui.config.mjs tests/ui/enrollment-retry.spec.mjs
+      - run: npx playwright test tests/e2e/lazy-loading.spec.mjs tests/e2e/profile-rewards.spec.mjs tests/e2e/message-send.spec.mjs tests/e2e/mobile-recording.spec.mjs tests/e2e/settings-redesign.spec.mjs tests/e2e/bubble-geometry.spec.mjs
+
+  main-evidence:
+    name: Require exact existing main CI web/browser/schema evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require successful exact-source checks (read-only polling)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          run_id=52105546208
+          source=b8782b4b2ebb07ed57d92fe6cab9527cbc678581
+          meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+          jq -e --arg sha "$source" --argjson id "$run_id" '.id == $id and .head_sha == $sha and .head_branch == "main" and .event == "push" and .workflow_id == 318842939' <<< "$meta" >/dev/null
+          for n in {1..120}; do
+            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
+            if jq -e '
+              def job($name): [.jobs[] | select(.name == $name)] | if length == 1 then .[0] else null end;
+              def good($step): any(.steps[]?; .name == $step and .conclusion == "success");
+              job("Lint, test and build") as $web |
+              job("Supabase reset, tests and lint") as $db |
+              job("Mock UI E2E") as $mock |
+              job("Two-user messenger E2E") as $live |
+              [$web,$db,$mock,$live] | all(. != null and .status == "completed")
+            ' <<< "$jobs" >/dev/null; then
+              jq -e '
+                def job($name): [.jobs[] | select(.name == $name)] | if length == 1 then .[0] else null end;
+                def good($step): any(.steps[]?; .name == $step and .conclusion == "success");
+                job("Lint, test and build") as $web |
+                job("Supabase reset, tests and lint") as $db |
+                job("Mock UI E2E") as $mock |
+                job("Two-user messenger E2E") as $live |
+                ($web | good("Lint") and good("Typecheck") and good("Check Web Push Edge Function") and good("Test") and good("Build web client") and good("Audit runtime dependencies") and all(.steps[]?; .conclusion != "failure" or .name == "Audit all dependencies")) and
+                ($db.conclusion == "success") and ($mock.conclusion == "success") and ($live.conclusion == "success")
+              ' <<< "$jobs" >/dev/null
+              echo "Exact main CI web source, runtime, browser, live QA and schema evidence verified; full native-tool audit remains separate."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Exact main CI evidence did not complete successfully in time" >&2
+          exit 1
+
+  production-web:
+    name: Fresh production-only website
+    needs: [validate, live-qa, mock-ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: node scripts/web-only-deploy.mjs source
+      - run: npm ci
+      - name: Reconfirm separate QA and production targets
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.QA_SUPABASE_PUBLISHABLE_KEY }}
+          PROD_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          PROD_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: node scripts/check-live-qa.mjs targets
+      - name: Build and verify production public-browser configuration
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_TENOR_API_KEY: ${{ secrets.VITE_TENOR_API_KEY }}
+          VITE_WEB_PUSH_PUBLIC_KEY: ${{ vars.VITE_WEB_PUSH_PUBLIC_KEY }}
+          VITE_ALLOW_MOCK: 'false'
+          VITE_MOCK: 'false'
+          VITE_FORCE_MOCK: 'false'
+        run: |
+          test -n "$VITE_TENOR_API_KEY"
+          test ! -e dist
+          npm run build
+          node scripts/check-live-qa.mjs artifact
+      - name: Verify absence of QA and seal production bytes
+        env:
+          QA_SUPABASE_URL: ${{ secrets.QA_SUPABASE_URL }}
+          QA_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.QA_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_ALLOW_MOCK: 'false'
+          VITE_MOCK: 'false'
+          VITE_FORCE_MOCK: 'false'
+        run: node scripts/web-only-deploy.mjs seal
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: web-only-production
+          path: |
+            dist
+            web-build-proof.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    name: Prepare candidate branch only (no live publication)
+    needs: [production-web, main-evidence]
+    concurrency:
+      group: coiny-production-pages-promotion
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: web-only-production
+          path: .
+      - name: Verify exact build and pre-stage parent
+        run: |
+          node scripts/web-only-deploy.mjs verify
+          test "$(git ls-remote --heads origin refs/heads/gh-pages | cut -f1)" = "$PAGES_EXPECTED_HEAD"
+          test -z "$(git ls-remote --heads origin "$STAGING_REF")"
+      - name: Stage website with existing asset retention guards
+        env:
+          PAGES_STAGE_ONLY: '1'
+          BUILD_FIRST: '0'
+        run: |
+          node scripts/deploy-pages.mjs
+          test "$(git rev-parse FETCH_HEAD)" = "$PAGES_EXPECTED_HEAD"
+          test "$(git ls-remote --heads origin refs/heads/gh-pages | cut -f1)" = "$PAGES_EXPECTED_HEAD"
+      - name: Write and verify only the candidate branch
+        run: |
+          test "$STAGING_REF" = refs/heads/qa/web-pages-stage-20261227
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          repo="$(git rev-parse --absolute-git-dir)"
+          stage="$PWD/dist-pages"
+          index="$RUNNER_TEMP/coiny-pages-index"
+          test ! -e "$index"
+          tree="$(cd "$stage" && GIT_INDEX_FILE="$index" git --git-dir="$repo" --work-tree="$stage" -c core.autocrlf=false read-tree --empty && GIT_INDEX_FILE="$index" git --git-dir="$repo" --work-tree="$stage" -c core.autocrlf=false add --all --force && GIT_INDEX_FILE="$index" git --git-dir="$repo" write-tree)"
+          candidate="$(git commit-tree "$tree" -p "$PAGES_EXPECTED_HEAD" -m 'Stage audited web-only Coiny v1.20.98')"
+          node scripts/web-only-deploy.mjs commit "$candidate"
+          test "$(git ls-remote --heads origin refs/heads/gh-pages | cut -f1)" = "$PAGES_EXPECTED_HEAD"
+          test -z "$(git ls-remote --heads origin "$STAGING_REF")"
+          git push origin "$candidate:$STAGING_REF"
+          test "$(git ls-remote --heads origin "$STAGING_REF" | cut -f1)" = "$candidate"
+          test "$(git ls-remote --heads origin refs/heads/gh-pages | cut -f1)" = "$PAGES_EXPECTED_HEAD"
+          echo "Verified staged candidate commit: $candidate"
+          echo "No gh-pages update performed. Owner promotion and public byte verification are required."
