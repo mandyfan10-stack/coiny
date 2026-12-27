@@ -29,12 +29,8 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        id: install
         run: npm ci
-
-      - name: Dependency audit
-        run: |
-          npm audit --audit-level=low
-          npm audit --omit=dev --audit-level=low
 
       - name: Lint
         run: npm run lint
@@ -50,6 +46,17 @@ jobs:
 
       - name: Build web client
         run: npm run build
+
+      # This job only validates source; it publishes no artifacts. Keep both
+      # audits mandatory, but don't lose source or runtime diagnostics when
+      # only dev tooling has an advisory. Tag/release validation stays fail-fast.
+      - name: Audit all dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm audit --audit-level=low
+
+      - name: Audit runtime dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm audit --omit=dev --audit-level=low
 
   live-e2e:
     name: Two-user messenger E2E

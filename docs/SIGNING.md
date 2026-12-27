@@ -95,7 +95,7 @@ Then cut a release tag as usual (`docs/RELEASING.md`). The Windows job will:
 
 1. Decode and open the PFX before the Electron build.
 2. Pass `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` to electron-builder.
-3. Run `Get-AuthenticodeSignature` on the packaged installer.
+3. Check the staged installer with `Get-AuthenticodeSignature`. With a PFX, Windows must report `Valid` and the signer must match that PFX. An invalid or untrusted signature fails the release rather than producing only a warning. Without a PFX, only `NotSigned` is accepted, and the SmartScreen warning is included.
 
 ### Cloud / token-based certs (no exportable PFX)
 

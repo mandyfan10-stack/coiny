@@ -343,7 +343,19 @@ test('selected image fits beside the round marker on low screens and clicking it
   const bubble=await row.locator('.message-bubble').boundingBox();
   expect(marker.x+marker.width).toBeLessThanOrEqual(bubble.x);
   expect(bubble.x+bubble.width).toBeLessThanOrEqual(width+1);
-  expect(bubble.y).toBeGreaterThanOrEqual((await toolbar.boundingBox()).y+(await toolbar.boundingBox()).height);
+  const header = await toolbar.boundingBox();
+  const scrollport = await page.locator('.chat-body').boundingBox();
+  expect(bubble.y).toBeGreaterThanOrEqual(header.y + header.height);
+  // A reader may still be scrolled to the date/unread dividers; selecting
+  // must not force them to the bottom. The whole photo must fit in one view.
+  expect(bubble.height).toBeLessThanOrEqual(scrollport.height);
+  await row.locator('.message-bubble').scrollIntoViewIfNeeded();
+  const visible = await row.locator('.message-bubble').boundingBox();
+  expect(visible.y).toBeGreaterThanOrEqual(scrollport.y - 1);
+  expect(visible.y + visible.height).toBeLessThanOrEqual(scrollport.y + scrollport.height + 1);
+  // The actual photo must remain visible, not disappear to satisfy the bounds.
+  const image = await row.locator('img.bubble-media').boundingBox();
+  expect(Math.min(image.width, image.height)).toBeGreaterThan(44);
   if (width===390 || width===1024) await page.screenshot({path:testInfo.outputPath(`selection-image-${width}.png`)});
   await row.locator('img').last().click();
   await expect(toolbar).toContainText('Выбрано: 0');

@@ -287,6 +287,7 @@ jobs:
             [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
           )
           Write-Host "Authenticode PFX OK subject=$($cert.Subject) notAfter=$($cert.NotAfter.ToString('u')) thumbprint=$($cert.Thumbprint)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "thumbprint=$($cert.Thumbprint)"
           $cert.Dispose()
           # electron-builder: file path via WIN_CSC_LINK
           Add-Content -Path $env:GITHUB_ENV -Value "WIN_CSC_LINK=$pfx"
@@ -322,6 +323,7 @@ jobs:
         shell: pwsh
         env:
           EXPECT_SIGNED: ${{ steps.win_cert.outputs.signed }}
+          EXPECT_THUMBPRINT: ${{ steps.win_cert.outputs.thumbprint }}
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $target = "release\CoinGram-Setup-$version.exe"
@@ -329,26 +331,18 @@ jobs:
           "$hash  $([IO.Path]::GetFileName($target))" | Set-Content -LiteralPath "$target.sha256" -Encoding ascii
           Write-Host "SHA-256: $hash"
 
-          $sig = Get-AuthenticodeSignature -LiteralPath $target
-          Write-Host "Authenticode Status: $($sig.Status)"
-          Write-Host "Authenticode Signer: $($sig.SignerCertificate.Subject)"
-          if ($env:EXPECT_SIGNED -eq "true") {
-            if (-not $sig.SignerCertificate) {
-              throw "WINDOWS_CERTIFICATE_* secrets set but installer is unsigned (Status=$($sig.Status))."
-            }
-            if ($sig.Status -ne "Valid") {
-              Write-Warning "Signature present but Status=$($sig.Status) (runner trust store / timestamp). Thumbprint=$($sig.SignerCertificate.Thumbprint)"
-            } else {
-              Write-Host "Signed Valid: $($sig.SignerCertificate.Thumbprint)"
-            }
-          } else {
-            if ($sig.SignerCertificate) {
-              Write-Host "Installer is signed."
-            } else {
-              Write-Host "Installer is unsigned — set WINDOWS_CERTIFICATE_BASE64 + WINDOWS_CERTIFICATE_PASSWORD (see docs/SIGNING.md)."
-              "UNSIGNED INSTALLER: Windows SmartScreen warnings are expected. Verify the adjacent SHA-256 and GitHub provenance attestation before running." |
-                Set-Content -LiteralPath "release\UNSIGNED-SMARTSCREEN-WARNING.txt" -Encoding utf8
-            }
+          $sig = Get-AuthenticodeSignature -LiteralPath $target -ErrorAction Stop
+          $result = @{
+            expectedSigned = $env:EXPECT_SIGNED
+            expectedThumbprint = $env:EXPECT_THUMBPRINT
+            status = [string]$sig.Status
+            signerThumbprint = [string]$sig.SignerCertificate.Thumbprint
+          }
+          $result | ConvertTo-Json -Compress | node scripts/verify-windows-signature.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer signature verification failed." }
+          if ($env:EXPECT_SIGNED -eq "false") {
+            "UNSIGNED INSTALLER: Windows SmartScreen warnings are expected. Verify the adjacent SHA-256 and GitHub provenance attestation before running." |
+              Set-Content -LiteralPath "release\UNSIGNED-SMARTSCREEN-WARNING.txt" -Encoding utf8
           }
 
       - name: Attest Windows release artifacts

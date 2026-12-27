@@ -797,7 +797,7 @@ for (const interruption of ['touchcancel', 'remote hangup']) {
   });
 }
 
-async function openCameraCall(page) {
+async function openCallerOverlayCall(page) {
   // Synthetic calls need only this fixture's local origin, including assets.
   await page.route(/^https?:/, route => {
     const host = new URL(route.request().url()).hostname;
@@ -806,13 +806,16 @@ async function openCameraCall(page) {
   await open(page, '?overlay=A');
   await page.getByRole('button', {name:'Start A', exact:true}).click();
   await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  // The fixture renders two independent users in one document. On a phone,
+  // A's full-screen overlay correctly intercepts pointers over B's fixture
+  // controls. Activate B's own handler, not a click through A's actual UI.
   await page.getByRole('button', {name:'Accept B', exact:true}).evaluate(button => button.click());
   await expect.poll(() => page.evaluate(() => window.__callTransportTest.pcs.filter(pc =>
     pc.signalingState === 'stable' && pc.localDescription && pc.remoteDescription).length)).toBe(2);
 }
 
 test('losing an active camera clears the call tile and one click can enable video again', async ({page}) => {
-  await openCameraCall(page);
+  await openCallerOverlayCall(page);
   await page.evaluate(() => {
     const devices = navigator.mediaDevices, realCapture = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
@@ -861,7 +864,7 @@ test('losing an active camera clears the call tile and one click can enable vide
 });
 
 test('camera loss during a native display handoff keeps the remote screen attached', async ({page}) => {
-  await openCameraCall(page);
+  await openCallerOverlayCall(page);
   await page.getByRole('button', {name:'Включить камеру', exact:true}).click();
   await expect.poll(() => page.evaluate(() => !!window.__callTransportTest.apis.B.remoteVideoStream)).toBe(true);
   await page.evaluate(() => { window.__callTransportTest.holdDisplayReplace = true; });
@@ -883,8 +886,8 @@ test('camera loss during a native display handoff keeps the remote screen attach
 });
 
 for (const [muted, enhanced] of [[false, false], [true, false], [false, true]]) test(`lost microphone can be explicitly recovered without rebuilding the call (muted=${muted}, enhanced=${enhanced})`, async ({ page }) => {
-  await page.route(/.*/, r => ['localhost', '127.0.0.1'].includes(new URL(r.request().url()).hostname) ? r.continue() : r.abort());
-  await open(page, '?overlay=A'); await start(page); await connected(page);
+  await openCallerOverlayCall(page);
+  await connected(page);
   const rawId = await page.evaluate(() => {
     const c = window.__callTransportTest;
     const raw = c.pcs.find(p => p.fixtureOwner === 'A').getSenders().find(s => s.track?.kind === 'audio').track;
