@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createPackage, createPackageWithOptions } from '@electron/asar';
+import { archiveMemberPath, verifyArchiveInventory } from './archive.mjs';
 import { runtime, labManifest, labPackagerMetadata, sha256, verifyZip, verifyIntegrityEntry, noDotEnv, viteEnvironment } from './manifest.mjs';
 
 const pkg = JSON.parse(await readFile(new URL('../../package.json',import.meta.url)));
@@ -53,4 +55,53 @@ test('mock build excludes inherited Vite, signing, project, node and QA environm
   noDotEnv(['.env.example','src']);
   for (const filename of ['.env','.env.local','.env.production','.env.mock.local'])
     assert.throws(()=>noDotEnv(['.env.example',filename]));
+});
+
+test('ASAR paths keep portable inventory keys and native lookup separators', () => {
+  const key = 'dist/assets/CallOverlay-BgniWojz.js';
+  const w = archiveMemberPath('\\dist\\assets\\CallOverlay-BgniWojz.js', path.win32);
+  const p = archiveMemberPath('/' + key, path.posix);
+  assert.deepEqual(w, { key, native: path.win32.join('dist','assets','CallOverlay-BgniWojz.js') });
+  assert.deepEqual(p, { key, native:key });
+  // This is the pinned ASAR directory walk: dirname().split(path.sep).
+  assert.deepEqual(path.win32.dirname(w.native).split(path.win32.sep), ['dist','assets']);
+  assert.notDeepEqual(path.win32.dirname(key).split(path.win32.sep), ['dist','assets']);
+  for (const bad of ['/dist/../secret', '/a//b', '/a\\b', '//a', '/C:/a', '/.', '/']) {
+    assert.throws(() => archiveMemberPath(bad,path.posix), /Invalid ASAR/);
+  }
+  for (const bad of ['\\dist\\..\\secret','\\a/b','C:\\a','\\a\\']) {
+    assert.throws(() => archiveMemberPath(bad,path.win32), /Invalid ASAR/);
+  }
+});
+test('real nested ASAR inventory verifies all members and rejects content/shape mismatches', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'coiny-archive-test-'));
+  const stage = path.join(root,'staged payload');
+  const asar = path.join(root,'app.asar');
+  const manifest = labManifest(pkg);
+  const member = path.join(stage,'dist','assets','CallOverlay-BgniWojz.js');
+  try {
+    await mkdir(path.dirname(member),{recursive:true});
+    await writeFile(member,'real nested content');
+    await writeFile(path.join(stage,'empty.txt'),'');
+    await writeFile(path.join(stage,'package.json'),JSON.stringify(manifest,null,2));
+    await createPackage(stage,asar);
+    assert.equal(await verifyArchiveInventory(stage,asar,manifest),3);
+    await writeFile(path.join(stage,'package.json'),JSON.stringify(manifest));
+    assert.equal(await verifyArchiveInventory(stage,asar,manifest),3);
+    await writeFile(path.join(stage,'package.json'),JSON.stringify({...manifest,name:'other'}));
+    await assert.rejects(verifyArchiveInventory(stage,asar,manifest),/deep-equal/);
+    await writeFile(path.join(stage,'package.json'),JSON.stringify(manifest));
+    await writeFile(member,'wrong content');
+    await assert.rejects(verifyArchiveInventory(stage,asar,manifest),/byte mismatch/);
+    await writeFile(member,'real nested content');
+    await writeFile(path.join(stage,'extra.txt'),'extra');
+    await assert.rejects(verifyArchiveInventory(stage,asar,manifest),/Missing ASAR/);
+    await rm(path.join(stage,'extra.txt'));
+    await rm(path.join(stage,'empty.txt'));
+    await assert.rejects(verifyArchiveInventory(stage,asar,manifest),/Unexpected ASAR entry/);
+    await writeFile(path.join(stage,'empty.txt'),'');
+    const loose = path.join(root,'loose.asar');
+    await createPackageWithOptions(stage,loose,{unpack:'*.js'});
+    await assert.rejects(verifyArchiveInventory(stage,loose,manifest),/unpacked entry/);
+  } finally { await rm(root,{recursive:true,force:true}); }
 });

@@ -27,6 +27,11 @@ test('verifies the manifest and entry files inside an actual ASAR, not just ARP 
   await writeFile(path.join(source,'package.json'),JSON.stringify({name:'coingram-chat',version:'1.20.98',main:'electron-main.cjs'}));
   await writeFile(path.join(source,'electron-main.cjs'),'// QA fixture');await writeFile(path.join(source,'dist/index.html'),'<html></html>');
   await createPackage(source,out); await verifyAsar(out,'1.20.98'); await assert.rejects(verifyAsar(out,'1.20.97'),/version/);
+  const entry=path.join(source,'dist','index.html');
+  await rm(entry); const missing=path.join(d,'missing.asar'); await createPackage(source,missing);
+  await assert.rejects(verifyAsar(missing,'1.20.98'),/not found/);
+  await writeFile(entry,''); const empty=path.join(d,'empty.asar'); await createPackage(source,empty);
+  await assert.rejects(verifyAsar(empty,'1.20.98'),/Incomplete/);
 });
 test('uninstall directory must disappear or be empty; leftover files and service directories must fail', async t => {
   const d=await mkdtemp(path.join(tmpdir(),'coiny-removal-')); t.after(()=>rm(d,{recursive:true,force:true}));

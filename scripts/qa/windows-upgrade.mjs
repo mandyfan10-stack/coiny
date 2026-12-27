@@ -37,9 +37,9 @@ export function validateInputs({ old, candidate, candidateSha, version, scope })
 
 export async function verifyAsar(file, version) {
   const { extractFile } = await import('@electron/asar');
-  const pkg = JSON.parse(extractFile(file, 'package.json').toString('utf8'));
+  const pkg = JSON.parse(extractFile(file, 'package.json', false).toString('utf8'));
   if (pkg.name !== 'coingram-chat' || pkg.version !== version || pkg.main !== 'electron-main.cjs') throw Error('Installed app.asar identity/version/entry point mismatch');
-  for (const entry of [pkg.main,'dist/index.html']) if (!extractFile(file,entry).length) throw Error('Incomplete installed application payload');
+  for (const entry of [pkg.main,path.join('dist','index.html')]) if (!extractFile(file,entry,false).length) throw Error('Incomplete installed application payload');
 }
 
 // A new install path was known pristine at the start; no residual entries belong here.

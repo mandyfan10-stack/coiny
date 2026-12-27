@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
-import { getRawHeader, extractFile, listPackage, statFile } from '@electron/asar';
+import { getRawHeader } from '@electron/asar';
+import { verifyArchiveInventory } from './archive.mjs';
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit';
 import applyFuses from '../../scripts/apply-electron-fuses.cjs';
 import { runtime, labManifest, labPackagerMetadata, sha256, verifyZip, verifyIntegrityEntry, noDotEnv, viteEnvironment } from './manifest.mjs';
@@ -49,26 +50,5 @@ const actualMetadata = versionInfos[0].getStringValues(languages[0]);
 for (const [k,v] of Object.entries(metadata.win32metadata))
   assert.equal(actualMetadata[k],v,`Unexpected Windows VERSIONINFO ${k}`);
 assert.deepEqual(await fs.readdir(path.join(out,'resources')),['app.asar']);
-assert.deepEqual(JSON.parse(extractFile(asar,'package.json').toString('utf8')),manifest);
-
-// Require every staged file to be represented exactly once. No unpacked entries,
-// extraneous code, local environment, node_modules or source checkout in ASAR.
-async function inventory(dir, base='') {
-  const result = [];
-  for (const e of await fs.readdir(dir,{withFileTypes:true})) {
-    const rel = base + e.name;
-    if (e.isDirectory()) result.push(...await inventory(path.join(dir,e.name),rel + '/'));
-    else { assert.ok(e.isFile(), 'Unexpected non-file in staging directory'); result.push(rel); }
-  }
-  return result;
-}
-const expected = new Set(await inventory(stage)); const count = expected.size;
-for (const raw of listPackage(asar)) {
-  const file = raw.replaceAll('\\','/').replace(/^\//,'');
-  const st = statFile(asar,file);
-  if (st.files) continue;
-  assert.ok(expected.delete(file) && !st.link && !st.unpacked, 'Unexpected ASAR entry');
-  if (file !== 'package.json') assert.equal(sha256(extractFile(asar,file)),sha256(await fs.readFile(path.join(stage,file))));
-}
-assert.equal(expected.size,0,'Missing ASAR files');
+const count = await verifyArchiveInventory(stage, asar, manifest);
 console.log(`Verified ${count} files in unsigned, mock-only Windows payload: ${out}`);
