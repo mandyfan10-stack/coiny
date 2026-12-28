@@ -4,6 +4,7 @@ import { useChat } from '../ChatContext';
 import { dataService } from '../../services/dataLayer';
 import { useCallSignaling } from './useCallSignaling';
 import { CALL_INVITATION_TTL_MS } from './callInvitationDelivery';
+import { detachRemoteAudioElement } from './mediaTrackHelpers';
 import { useCallMedia } from './useCallMedia';
 import { useE2EE } from '../E2EEContext';
 import { VoiceEnhancementPipeline } from './voiceEnhancement';
@@ -157,10 +158,7 @@ export const CallProvider = ({ children }) => {
       }
       activeCallChannelRef.current = null;
     }
-    document.querySelectorAll('.webrtc-remote-audio-feed').forEach((el) => {
-      el.srcObject = null;
-      el.remove();
-    });
+    document.querySelectorAll('.webrtc-remote-audio-feed').forEach(detachRemoteAudioElement);
   }, []);
 
   const endCallLocally = useCallback((expectedCallId, message) => {

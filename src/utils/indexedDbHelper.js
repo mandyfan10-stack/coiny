@@ -797,32 +797,17 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
  * Update specific fields (reactions, read status, text) of a cached message
  */
 export async function updateCachedMessageFields(messageId, updates, scope) {
-  if (!messageId || !updates || typeof indexedDB === 'undefined') return;
-  if (scope) {
-    return patchScopedMessage(scope.chatId, scope.userId, messageId, old => {
-      const next = { ...old, ...updates };
-      // Only receipt-bearing updates set per-viewer flags. A reaction must
-      // not reinterpret a legacy row whose read state is just a boolean.
-      if (Array.isArray(updates.reads) || typeof updates.readForViewer === 'boolean') {
-        return { ...next, ...mergeRealtimeReadState(old, updates.read, scope.userId, updates.readForViewer, updates.reads || []) };
-      }
-      if ('read' in updates) next.read = Boolean(old.read || updates.read);
-      return next;
-    });
-  }
-  try {
-    const db = await initOfflineDB();
-    const tx = db.transaction(MESSAGES_CACHE_V2_STORE_NAME, 'readwrite');
-    const store = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
-    const existing = await requestResult(store.get(String(messageId)));
-    if (existing) {
-      const merged = { ...existing, ...updates };
-      store.put(merged);
+  if (!scope?.chatId || !scope.userId || !messageId || !updates) return;
+  return patchScopedMessage(scope.chatId, scope.userId, messageId, old => {
+    const next = { ...old, ...updates };
+    // Only receipt-bearing updates set per-viewer flags. A reaction must
+    // not reinterpret a legacy row whose read state is just a boolean.
+    if (Array.isArray(updates.reads) || typeof updates.readForViewer === 'boolean') {
+      return { ...next, ...mergeRealtimeReadState(old, updates.read, scope.userId, updates.readForViewer, updates.reads || []) };
     }
-    await transactionComplete(tx);
-  } catch (err) {
-    console.warn('Failed to update cached message fields:', err);
-  }
+    if ('read' in updates) next.read = Boolean(old.read || updates.read);
+    return next;
+  });
 }
 
 /** Update a confirmed edit in both account-scoped caches, including legacy-only chats. */

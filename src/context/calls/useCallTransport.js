@@ -8,7 +8,7 @@ import { createCallQualitySampler } from './callQuality';
 import { CALL_AUDIO_CONSTRAINTS } from './voiceEnhancement';
 import { createCallMicrophone } from './callMicrophone';
 import { startAudioAnalyzer } from './audioAnalyzer';
-import { attachRemoteAudioElement } from './mediaTrackHelpers';
+import { attachRemoteAudioElement, detachRemoteAudioElement } from './mediaTrackHelpers';
 
 export const MEDIA_SUBSCRIPTION_TIMEOUT_MS = 12_000;
 
@@ -120,7 +120,7 @@ export function useCallTransport(options) {
       delete refs.audioAnalyzersRef.current[id];
       // IDs here are internal app user IDs, never network addresses or SDP.
       document.querySelectorAll('.webrtc-remote-audio-feed').forEach(element => {
-        if (element.dataset.callPeer === id) { element.srcObject = null; element.remove(); }
+        if (element.dataset.callPeer === id) detachRemoteAudioElement(element);
       });
       participants(previous => previous.filter(item => item.id !== id));
       updateState();
@@ -279,10 +279,7 @@ export function useCallTransport(options) {
           track.onended = () => {
             // A replacement track reuses the call's playback element. A late
             // ended event only owns the binding for its original stream.
-            if (element.srcObject === stream) {
-              element.srcObject = null;
-              element.remove();
-            }
+            if (element.srcObject === stream) detachRemoteAudioElement(element);
             if (!peerLive() || remoteAudioTrack !== track) return;
             remoteAudioTrack = null;
             refs.audioAnalyzersRef.current[key]?.stop();

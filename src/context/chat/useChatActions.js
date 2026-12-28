@@ -410,7 +410,7 @@ export function useChatActions({
         if (!isCurrentSession()) return false;
         if (dataService.isLive() && !sent?.id) throw new Error('Сервер не подтвердил отправку сообщения.');
         // Persist confirmed status to IndexedDB cache
-        updateCachedMessageFields(messageId, { isOptimistic: false, isPending: false });
+        void updateCachedMessageFields(messageId, { isOptimistic: false, isPending: false }, { chatId: targetChatId, userId: currentUser.id });
 
         // Confirm delivery locally even if the INSERT realtime event is coalesced
         // with an existing optimistic bubble.

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   attachRemoteAudioElement,
+  detachRemoteAudioElement,
   isScreenTrack,
   removeVideoSender,
   replaceOrAddVideoTrack,
@@ -140,7 +141,7 @@ test('remote audio attachment retries autoplay after a user gesture', async () =
   const audioElement = {
     play() {
       playCalls += 1;
-      return playCalls === 1 ? Promise.reject(new Error('autoplay blocked')) : Promise.resolve();
+      return playCalls <= 2 ? Promise.reject(new DOMException('autoplay blocked', 'NotAllowedError')) : Promise.resolve();
     }
   };
   const originalDocument = globalThis.document;
@@ -162,11 +163,13 @@ test('remote audio attachment retries autoplay after a user gesture', async () =
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.deepEqual([...listeners.keys()], ['click', 'touchstart', 'keydown']);
-    assert.equal(listeners.get('click').options.once, true);
+    listeners.get('touchstart').callback();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(removed, [], 'an ineligible gesture must not consume later unlock attempts');
     listeners.get('click').callback();
     await new Promise((resolve) => setImmediate(resolve));
 
-    assert.equal(playCalls, 2);
+    assert.equal(playCalls, 3);
     assert.deepEqual(removed.map(({ type }) => type), ['click', 'touchstart', 'keydown']);
     assert.ok(removed.every(({ callback }) => callback === listeners.get('click').callback));
   } finally {
@@ -174,6 +177,36 @@ test('remote audio attachment retries autoplay after a user gesture', async () =
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;
   }
+});
+
+test('late autoplay denials after stream replacement or teardown cannot rearm listeners', async t => {
+  const events = new EventTarget();
+  let calls = 0, reject;
+  const element = { play() { calls++; return new Promise((_, no) => { reject = no; }); }, remove() {} };
+  const doc = { getElementById: () => element };
+  for (const [key, value] of [['document', doc], ['window', events]]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const denied = new DOMException('gesture required', 'NotAllowedError');
+  attachRemoteAudioElement('audio', { id: 'old' });
+  const oldRejection = reject;
+  attachRemoteAudioElement('audio', { id: 'replacement' });
+  oldRejection(denied);
+  await new Promise(resolve => setImmediate(resolve));
+  events.dispatchEvent(new Event('click'));
+  assert.equal(calls, 2);
+  reject(denied);
+  await new Promise(resolve => setImmediate(resolve));
+  events.dispatchEvent(new Event('click'));
+  assert.equal(calls, 3, 'current binding still retries');
+  detachRemoteAudioElement(element);
+  reject(denied);
+  await new Promise(resolve => setImmediate(resolve));
+  events.dispatchEvent(new Event('keydown'));
+  assert.equal(calls, 3);
+  assert.equal(element.srcObject, null);
 });
 
 test('legacy call channels remain untouched', () => {

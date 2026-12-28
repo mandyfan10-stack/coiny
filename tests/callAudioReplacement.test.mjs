@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { detachRemoteAudioElement } from '../src/context/calls/mediaTrackHelpers.js';
 import { createCallMicrophone } from '../src/context/calls/callMicrophone.js';
 
 for (const freshId of ['same', 'new-id']) test(`replacing remote audio (${freshId}) leaves one playback sink and preserves the current speaking analyzer`, async t => {
@@ -30,6 +31,7 @@ for (const freshId of ['same', 'new-id']) test(`replacing remote audio (${freshI
     createCallPeerSession: () => ({ signalReady: noop, dispose: noop }),
     createCallQualitySampler: () => ({ sample: async () => null, reset: noop }), CALL_AUDIO_CONSTRAINTS: {},
     startAudioAnalyzer: () => ({ stops: 0, stop() { this.stops++; } }),
+    detachRemoteAudioElement,
     attachRemoteAudioElement: (id, stream) => {
       if (!sinks.has(id)) sinks.set(id, { dataset: {}, removed: 0, remove() { this.removed++; } });
       const element = sinks.get(id);

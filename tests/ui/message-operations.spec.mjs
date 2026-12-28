@@ -817,3 +817,79 @@ for (const source of ['incoming update', 'local toggle']) {
   }
  });
 }
+
+test('sending confirmation updates the sender’s offline copy and not another member’s', async ({ page }) => {
+ await open(page);
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await input(page).fill('Проверка подтверждения');
+ await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+ await page.evaluate(async () => {
+   const ops = window.__messageOperations;
+   const db = await import('/src/utils/indexedDbHelper.js');
+   const row = ops.chats[0].messages.find(m => m.id === ops.requests.at(-1).id);
+   // An older cached history for the sender; another signed-in tab can cache
+   // the same group row under its owner in the globally keyed modern store.
+   await db.saveCachedMessages('source', [row], 'self');
+   await db.saveCachedMessage({ ...row, isPending:true }, 'source', 'member-b');
+   ops.releaseSend();
+ });
+ await expect(input(page)).toHaveValue('');
+ await expect.poll(() => page.evaluate(async () => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   const [sender] = await db.getCachedMessages('source','self');
+   const [other] = await db.getCachedMessagesForChat('source','member-b');
+   return [sender?.isOptimistic, sender?.isPending, other?.isOptimistic, other?.isPending];
+ })).toEqual([false,false,true,true]);
+});
+
+async function pickSticker(page) {
+ await page.getByRole('button', {name:'Смайлы, стикеры и GIF'}).click();
+ await page.getByRole('button', {name:'Стикеры', exact:true}).click();
+ await page.locator('.sticker-cell-btn').click();
+}
+test('failed sticker reply keeps the original reply and text draft for retry', async ({page}) => {
+ await open(page);
+ await input(page).fill('Пишу отдельно');
+ await action(page, 'two', 'Ответить');
+ await page.evaluate(() => { window.__messageOperations.failSend = true; });
+ await pickSticker(page);
+ await expect(page.getByRole('alert')).toContainText('Не удалось отправить');
+ await expect(page.locator('.reply-bar-desc')).toHaveText('Сообщение Анны');
+ await expect(input(page)).toHaveValue('Пишу отдельно');
+ await page.evaluate(() => { window.__messageOperations.failSend = false; });
+ await pickSticker(page);
+ await expect(page.locator('.reply-indicator-bar')).toHaveCount(0);
+ await expect(input(page)).toHaveValue('Пишу отдельно');
+ const attempts = await page.evaluate(() => window.__messageOperations.requests.filter(row=>row.kind === 'send'));
+ expect(attempts.map(row => [row.text,row.replyTo])).toEqual([['sticker:test','two'], ['sticker:test','two']]);
+});
+
+test('a late sticker acknowledgement never clears a newer reply selection', async ({page}) => {
+ await open(page);
+ await action(page, 'two', 'Ответить');
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await pickSticker(page);
+ await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+ await action(page, 'one', 'Ответить');
+ await page.evaluate(() => window.__messageOperations.releaseSend());
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.chats[0].messages.at(-1)?.isOptimistic)).toBe(false);
+ await expect(page.locator('.reply-bar-desc')).toHaveText('Первое сообщение');
+});
+
+test('GIF replies keep their selected message when delivery fails', async ({page}) => {
+ await open(page);
+ const url = new URL('/code_story.png', page.url()).href;
+ await page.route('https://tenor.googleapis.com/v2/**', route => route.fulfill({ json:{
+   results:[{id:'one', content_description:'Тестовый GIF', media_formats:{ gif:{url}, tinygif:{url} }}]
+ } }));
+ await action(page, 'two', 'Ответить');
+ await page.evaluate(() => { window.__messageOperations.failSend = true; });
+ await page.getByRole('button', {name:'Смайлы, стикеры и GIF'}).click();
+ await page.getByRole('button', {name:'GIF', exact:true}).click();
+ await page.getByRole('button', {name:'Тестовый GIF',exact:true}).click();
+ await expect(page.getByRole('alert')).toContainText('Не удалось отправить');
+ await expect(page.locator('.reply-bar-desc')).toHaveText('Сообщение Анны');
+ expect(await page.evaluate(() => window.__messageOperations.requests.at(-1)))
+   .toMatchObject({kind:'send', text:'', media:url, replyTo:'two'});
+});
