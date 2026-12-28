@@ -799,11 +799,16 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
 export async function updateCachedMessageFields(messageId, updates, scope) {
   if (!messageId || !updates || typeof indexedDB === 'undefined') return;
   if (scope) {
-    // Persist the union, even if a different tab already recorded another reader.
-    return patchScopedMessage(scope.chatId, scope.userId, messageId, old => ({
-      ...old, ...updates,
-      ...mergeRealtimeReadState(old, updates.read, scope.userId, updates.readForViewer, updates.reads || [])
-    }));
+    return patchScopedMessage(scope.chatId, scope.userId, messageId, old => {
+      const next = { ...old, ...updates };
+      // Only receipt-bearing updates set per-viewer flags. A reaction must
+      // not reinterpret a legacy row whose read state is just a boolean.
+      if (Array.isArray(updates.reads) || typeof updates.readForViewer === 'boolean') {
+        return { ...next, ...mergeRealtimeReadState(old, updates.read, scope.userId, updates.readForViewer, updates.reads || []) };
+      }
+      if ('read' in updates) next.read = Boolean(old.read || updates.read);
+      return next;
+    });
   }
   try {
     const db = await initOfflineDB();

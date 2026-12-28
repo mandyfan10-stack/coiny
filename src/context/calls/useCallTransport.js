@@ -265,7 +265,10 @@ export function useCallTransport(options) {
           remoteAudioTrack = track;
           const stream = new MediaStream([track]);
           const key = group ? id : 'remote';
-          const element = attachRemoteAudioElement(`webrtc-audio-${id}-${track.id}`, stream);
+          // A renegotiated microphone may arrive while the old receiver is
+          // still live. The call owns one playback sink per remote member,
+          // not one per track; assigning srcObject retires the previous feed.
+          const element = attachRemoteAudioElement(`webrtc-audio-${id}-${selfId}-${callId}`, stream);
           element.dataset.callPeer = id;
           refs.audioAnalyzersRef.current[key]?.stop();
           refs.audioAnalyzersRef.current[key] = startAudioAnalyzer(stream, speaking => {
@@ -274,8 +277,8 @@ export function useCallTransport(options) {
             else setCall(previous => previous.isRemoteSpeaking === speaking ? previous : { ...previous, isRemoteSpeaking: speaking });
           });
           track.onended = () => {
-            // A rejoined peer may reuse the track ID and hence the same DOM
-            // element. The ending stream only owns its own playback binding.
+            // A replacement track reuses the call's playback element. A late
+            // ended event only owns the binding for its original stream.
             if (element.srcObject === stream) {
               element.srcObject = null;
               element.remove();

@@ -759,3 +759,61 @@ test('a legacy message deleted while its realtime INSERT is decoding stays delet
   return (await db.getCachedMessagesForChat('source','self')).filter(m=>m.id.startsWith('legacy-')).map(m=>m.id);
  })).toEqual(['legacy-following']);
 });
+
+for (const source of ['incoming update', 'local toggle']) {
+ test(`reaction from ${source} is retained by the offline history reader`, async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await open(page);
+  await page.evaluate(async () => {
+   const { dataService } = await import('/src/services/dataLayer.js');
+   dataService.markMessagesAsRead = async () => false;
+   dataService.fetchUnreadChatCounts = async () => new Map();
+   window.__messageOperations.enableRealtime(null);
+  });
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  const remote = [{ emoji:'👍', count:1, users:['peer'] }];
+  const badge = page.locator('[data-message-id="two"] .reaction-badge');
+  const expected = (users, replyTo) => ({ users, replyTo, read:true,
+   ...(source === 'incoming update' ? { reads:['earlier'], readForViewer:false } : {}) });
+  const readOffline = () => page.evaluate(async () => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   const [m] = await db.getCachedMessagesForChat('source', 'self');
+   return { users:m.reactions?.[0]?.users || [], replyTo:m.replyTo, read:m.read,
+    ...('reads' in m ? { reads:m.reads } : {}), ...('readForViewer' in m ? { readForViewer:m.readForViewer } : {}) };
+  });
+  await page.evaluate(async ({ source, remote }) => {
+   const ops = window.__messageOperations;
+   const db = await import('/src/utils/indexedDbHelper.js');
+   const message = ops.chats.find(c => c.id === 'source').messages.find(m => m.id === 'two');
+   // Old installations may only have the legacy history for a particular chat.
+   await db.saveCachedMessages('source', [{...message, reactions:source === 'local toggle' ? remote : [],
+    replyTo:'one', read:true, ...(source === 'incoming update' ? { reads:['earlier'], readForViewer:false } : {}) }], 'self');
+   await ops.emit('messages','UPDATE',{ id:'two', chat_id:'source', reactions:remote,
+    reply_to:source === 'local toggle' ? 'one' : null, read:false });
+  }, { source, remote });
+  await expect(badge).toBeVisible();
+  if (source === 'incoming update') {
+   await expect.poll(readOffline).toEqual(expected(['peer'], null));
+  } else {
+   await page.evaluate(async () => {
+    const { dataService } = await import('/src/services/dataLayer.js');
+    dataService.toggleReaction = () => new Promise((resolve, reject) => {
+     window.__messageOperations.finishReaction = resolve;
+     window.__messageOperations.failReaction = () => reject(new Error('Synthetic rejected reaction'));
+    });
+   });
+   await badge.click();
+   await expect(badge).toContainText('2');
+   await expect.poll(readOffline).toEqual(expected(['peer','self'], 'one'));
+   // The server also knows about another member. Offline history must reflect its acknowledgement.
+   await page.evaluate(() => window.__messageOperations.finishReaction([{ emoji:'👍', count:3, users:['peer','self','another'] }]));
+   await expect(badge).toContainText('3');
+   await expect.poll(readOffline).toEqual(expected(['peer','self','another'], 'one'));
+   await badge.click();
+   await expect.poll(readOffline).toEqual(expected(['peer','another'], 'one'));
+   await page.evaluate(() => window.__messageOperations.failReaction());
+   await expect(badge).toContainText('3');
+   await expect.poll(readOffline).toEqual(expected(['peer','self','another'], 'one'));
+  }
+ });
+}

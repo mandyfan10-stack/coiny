@@ -555,6 +555,7 @@ export function useChatActions({
     if (!isAllowedReactionEmoji(emoji)) return;
 
     const userKey = currentUser ? currentUser.id : 'current';
+    const cacheScope = { chatId, userId: currentUser?.id };
     let previousReactions = null;
 
     setChats((prevChats) => prevChats.map((c) => {
@@ -565,7 +566,7 @@ export function useChatActions({
           if (m.id !== messageId) return m;
           previousReactions = cloneReactions(normalizeReactions(m.reactions));
           const next = toggleUserReaction(previousReactions, emoji, userKey);
-          updateCachedMessageFields(messageId, { reactions: next });
+          updateCachedMessageFields(messageId, { reactions: next }, cacheScope);
           return { ...m, reactions: next };
         }),
       };
@@ -576,7 +577,7 @@ export function useChatActions({
         const serverReactions = await dataService.toggleReaction(messageId, emoji);
         if (Array.isArray(serverReactions)) {
           const normalized = normalizeReactions(serverReactions);
-          updateCachedMessageFields(messageId, { reactions: normalized });
+          updateCachedMessageFields(messageId, { reactions: normalized }, cacheScope);
           setChats((prevChats) => prevChats.map((c) => {
             if (c.id !== chatId) return c;
             return {
@@ -593,7 +594,7 @@ export function useChatActions({
     } catch (err) {
       console.error(err);
       if (previousReactions) {
-        updateCachedMessageFields(messageId, { reactions: previousReactions });
+        updateCachedMessageFields(messageId, { reactions: previousReactions }, cacheScope);
         setChats((prevChats) => prevChats.map((c) => {
           if (c.id !== chatId) return c;
           return {

@@ -969,3 +969,38 @@ for (const stage of ['permission', 'replacement']) test(`native display end duri
       && Boolean(B.remoteVideoStream) && !B.callState.isRemoteScreenSharing;
   }, requestedTrackId)).toBe(true);
 });
+
+for (const group of [false, true]) test(`${group ? 'group' : 'personal'} replacement audio arriving before retirement of the old track plays only once`, async ({ page }) => {
+  await open(page, group ? '?group=1' : '');
+  await start(page);
+  await connected(page);
+  await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const source = c.pcs.find(pc => pc.fixtureOwner === 'A');
+    const remote = c.pcs.find(pc => pc.fixtureOwner === 'B');
+    const old = remote.getReceivers().find(r => r.track?.kind === 'audio').track;
+    c.originalIncomingAudio = old;
+    // Some clients renegotiate a new microphone before retiring the old
+    // transceiver. Use two real RTP tracks; do not mock the ontrack handler.
+    const extra = source.getSenders().find(s => s.track?.kind === 'audio').track.clone();
+    source.addTrack(extra, new MediaStream([extra]));
+  });
+  // Toggle from the application UI to run its normal renegotiation.
+  await page.getByRole('button', { name: 'Camera A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const recv = c.pcs.find(pc => pc.fixtureOwner === 'B').getReceivers();
+    return recv.filter(r => r.track?.kind === 'audio' && r.track.readyState === 'live').length;
+  })).toBe(2);
+  const sinks = page.locator('audio.webrtc-remote-audio-feed[data-call-peer="A"]');
+  await expect(sinks).toHaveCount(1);
+  await expect.poll(() => sinks.evaluate(el => el.srcObject?.getAudioTracks()[0] !== window.__callTransportTest.originalIncomingAudio)).toBe(true);
+  await page.evaluate(() => {
+    const previous = window.__callTransportTest.originalIncomingAudio;
+    previous.stop();
+    previous.dispatchEvent(new Event('ended'));
+  });
+  await expect(sinks).toHaveCount(1);
+  expect(await sinks.evaluate(el => el.srcObject?.getAudioTracks()[0]?.readyState)).toBe('live');
+  await advancing(page, await snapshot(page));
+});

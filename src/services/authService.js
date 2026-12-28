@@ -279,7 +279,8 @@ export const authService = {
         avatar: fields.avatar,
         banner: fields.banner,
         banner_path: fields.banner_path,
-        public_key: fields.public_key ?? fields.publicKey,
+        // null explicitly clears the hosted column on reset; only undefined is omitted.
+        public_key: fields.public_key === undefined ? fields.publicKey : fields.public_key,
         has_e2ee: fields.has_e2ee ?? fields.hasE2EE
       };
       Object.keys(payload).forEach((key) => payload[key] === undefined && delete payload[key]);
