@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { promisify } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import vm from 'node:vm';
+import { publishPreparedOutput } from '../tools/windows-payload-lab/output-transaction.mjs';
 
 const require = createRequire(import.meta.url);
 async function fixture(t) {
@@ -16,27 +15,20 @@ async function fixture(t) {
   return root;
 }
 
-test('modern glob cancellation and legacy callback cleanup both retain their contracts', async (t) => {
+test('modern glob can cancel; a canceled prepared build cleans only its private staging', async (t) => {
   const root = await fixture(t);
-  await writeFile(path.join(root, 'one.txt'), 'one');
-  await writeFile(path.join(root, 'two.js'), 'two');
+  const dir = path.join(root, 'Задача QA [1]');
+  await mkdir(dir);
+  const neighbor = path.join(dir, 'чужой.txt');
+  await writeFile(neighbor, 'retain');
   const { glob } = require('glob');
-  assert.deepEqual(await glob('*.txt', { cwd: root }), ['one.txt']);
-  await assert.rejects(glob('**/*', { cwd: root, signal: AbortSignal.abort() }), { name: 'AbortError' });
-
-  // Exercise the optional Squirrel toolchain's actual callback cleanup path.
-  const installer = createRequire(require.resolve('electron-winstaller'));
-  const temp = createRequire(installer.resolve('temp'));
-  await promisify(temp('rimraf'))(path.join(root, '*.txt'));
-  await assert.rejects(readFile(path.join(root, 'one.txt')), { code: 'ENOENT' });
-  assert.equal(await readFile(path.join(root, 'two.js'), 'utf8'), 'two');
-  for (const name of ['brace-one', 'brace-two']) await writeFile(path.join(root, `${name}.txt`), name);
-  await promisify(temp('rimraf'))(path.join(root, '{brace-one,brace-two}.txt'));
-  for (const name of ['brace-one', 'brace-two']) {
-    await assert.rejects(readFile(path.join(root, `${name}.txt`)), { code: 'ENOENT' });
-  }
-  temp('rimraf').sync(path.join(root, '*.js'));
-  await assert.rejects(readFile(path.join(root, 'two.js')), { code: 'ENOENT' });
+  assert.deepEqual(await glob('*.txt', { cwd: dir }), ['чужой.txt']);
+  await assert.rejects(publishPreparedOutput(path.join(dir, 'candidate'), ['own.txt'], async stage => {
+    await writeFile(path.join(stage, 'own.txt'), 'partial');
+    await glob('**/*', { cwd: stage, signal: AbortSignal.abort() });
+  }), { name: 'AbortError' });
+  assert.deepEqual(await readdir(dir), ['чужой.txt']);
+  assert.equal(await readFile(neighbor, 'utf8'), 'retain');
 });
 
 test('the packager can require modern ASAR and preserve dotfiles, Unicode names and unpacked files', async (t) => {
@@ -57,43 +49,21 @@ test('the packager can require modern ASAR and preserve dotfiles, Unicode names 
   assert.equal(await readFile(path.join(root, 'app.asar.unpacked', 'addon.node'), 'utf8'), 'native fixture');
 });
 
-test('legacy Windows cleanup detects backslash patterns and normalizes async and sync traversal', async () => {
-  const installer = createRequire(require.resolve('electron-winstaller'));
-  const temp = createRequire(installer.resolve('temp'));
-  const source = await readFile(temp.resolve('rimraf'), 'utf8');
-  const pattern = String.raw`C:\temp\*.txt`;
-  const match = String.raw`C:\temp\one.txt`;
-  const removed = [];
-  const traversals = [];
-  const missing = () => Object.assign(new Error('Missing literal wildcard'), { code: 'ENOENT' });
-  const filesystem = {
-    lstat(name, callback) { callback(name === pattern ? missing() : null, { isDirectory: () => false }); },
-    lstatSync(name) { if (name === pattern) throw missing(); return { isDirectory: () => false }; },
-    unlink(name, callback) { removed.push(name); callback(null); },
-    unlinkSync(name) { removed.push(name); }
-  };
-  const modern = require('glob');
-  const glob = {
-    hasMagic: modern.hasMagic,
-    glob(name, options) { traversals.push({ name, options }); return Promise.resolve([match]); },
-    globSync(name, options) { traversals.push({ name, options }); return [match]; }
-  };
-  const module = { exports: {} };
-  vm.runInNewContext(source, {
-    module,
-    require: (name) => name === 'glob' ? glob : name === 'fs' ? filesystem : require(name),
-    process: { platform: 'win32' },
-    setTimeout
-  });
-  await promisify(module.exports)(pattern, { glob: { dot: true } });
-  module.exports.sync(pattern, { glob: { dot: true } });
-  assert.deepEqual(removed, [match, match]);
-  assert.equal(traversals.length, 2);
-  for (const call of traversals) {
-    assert.equal(call.name, pattern);
-    assert.equal(call.options.windowsPathsNoEscape, true);
-    assert.equal(call.options.dot, true);
+test('Windows separators cannot escape the candidate; literal Unicode and bracketed names publish without glob cleanup', async t => {
+  const root = await fixture(t), out = path.join(root, 'Сборка QA [1]');
+  const keep = 'сосед [1].txt';
+  await writeFile(path.join(root, keep), 'unchanged');
+  for (const bad of [String.raw`..\сосед [1].txt`, String.raw`C:\QA\oops.exe`, '../elsewhere']) {
+    await assert.rejects(publishPreparedOutput(out, [bad], () => assert.fail('invalid name reached prepare')), /output basenames/);
   }
+  const names = ['Coiny [1].exe', 'Сведения {x,y}.txt'];
+  await publishPreparedOutput(out, names, async stage => {
+    for (const n of names) await writeFile(path.join(stage, n), n);
+  });
+  await assert.rejects(publishPreparedOutput(out, names, () => assert.fail('existing output reached prepare')), /already exists/);
+  for (const n of names) assert.equal(await readFile(path.join(out,n),'utf8'), n);
+  assert.deepEqual((await readdir(root)).sort(), [path.basename(out),keep].sort());
+  assert.equal(await readFile(path.join(root,keep),'utf8'), 'unchanged');
 });
 
 test('Pages publishing retains dotfiles and nested assets using only a disposable local repository', { timeout: 30_000 }, async (t) => {

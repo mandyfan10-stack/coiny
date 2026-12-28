@@ -29,6 +29,7 @@ export function useChatRealtime({
   setChats,
   fetchChats,
   noteConfirmedDelete,
+  watchConfirmedDelete,
   fetchStories,
   loadActiveChatMessages,
   setSharedKeysCache,
@@ -121,6 +122,7 @@ export function useChatRealtime({
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
             const newMsg = payload.new;
 
+            const deletedSinceInsert = watchConfirmedDelete?.(newMsg.chat_id, newMsg.id);
             const isMe = newMsg.sender_id === currentUser.id;
             const knownChat = chatsRef.current.find((chat) => chat.id === newMsg.chat_id);
             if (!knownChat) {
@@ -183,9 +185,9 @@ export function useChatRealtime({
             }
 
             const origin = await decryptMessageFields({ text: null, media: null, forwardedFromRaw: newMsg.forwarded_from }, originKey, true);
-            if (disposed) return;
+            if (disposed || deletedSinceInsert?.()) return;
             setChats((prevChats) => {
-              if (disposed) return prevChats;
+              if (disposed || deletedSinceInsert?.()) return prevChats;
               const chat = prevChats.find((c) => c.id === newMsg.chat_id);
               if (!chat) return prevChats;
 
@@ -499,6 +501,7 @@ export function useChatRealtime({
     fetchChats,
     fetchStories,
     noteConfirmedDelete,
+    watchConfirmedDelete,
     loadActiveChatMessages,
     setSharedKeysCache,
     setChats,

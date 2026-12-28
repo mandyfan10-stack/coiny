@@ -1,16 +1,15 @@
 # Complete installer candidate orchestration — isolated experiment
 
-No default package command, CI publication, version, tag, or production
-destination is changed by this experiment. Mock clients cannot be put into
+This experimental branch explicitly refuses the default production desktop build. No CI publication, version, tag, or production destination is changed. Mock clients cannot be put into
 `release/` or `dist-electron/` by the wrapper. Even their output basename is
 only for the compatibility harness; the output is flagged QA-only.
 
 ## Reproduce the full mock path
 
-Use Node 24, root locked dependencies, the audited payload-lab dependencies,
+Use Node 24, a single audited root install,
 native tar, official pinned NSIS/templates/runtime archives described in
 `scripts/qa/nsis/README.md`, and an approved current NSIS/7-Zip archive reader
-(as a reader only). Run the lab's full audit and test before starting.
+(as a reader only). Run both strict root audits and contract tests before starting.
 
 Download the public historical setup from
 https://github.com/mandyfan10-stack/coiny/releases/download/v1.20.97/CoinGram-Setup-1.20.97.exe.
@@ -39,8 +38,11 @@ solely on its digest.
 From a clean checkout with no local env files:
 
 ```sh
-npm ci --ignore-scripts --prefix tools/windows-payload-lab
-npm --prefix tools/windows-payload-lab audit --audit-level=low
+npm ci --ignore-scripts
+npm audit --audit-level=low
+npm audit --omit=dev --audit-level=low
+node scripts/qa/check-windows-root-graph.mjs
+node --test tools/windows-payload-lab/payload.test.mjs tests/buildToolCompatibility.test.mjs tests/windowsRootGraph.test.mjs
 node --test tests/nsisCandidateAdapter.test.mjs tests/nsisReleaseCandidatePlan.test.mjs
 node tools/windows-payload-lab/release-candidate.mjs --mock-legacy-qa \
   /scratch/runtime.zip /scratch/compiler.tgz /scratch/templates.tgz \
@@ -119,7 +121,7 @@ digest files are linked first and the installer last. On failure it removes
 only links it created; a pre-existing directory or unrelated file is never
 recursively removed. This is staging hygiene, not evidence of a native upgrade.
 
-Pushing reviewed source specifically to `qa/windows-orchestration-20261227`
+Pushing reviewed source specifically to `qa/windows-integrated-candidate-20261228`
 runs the separate Windows compile-and-readback lane. It downloads the pinned
 public archives, extracts only the two legacy resource fixtures, builds the
 full mock installer on the native compiler, compares each of 77 archived

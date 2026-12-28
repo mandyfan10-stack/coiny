@@ -3,8 +3,7 @@ name: Isolated Windows installer preflight (no installation)
 on:
   push:
     branches:
-      - qa/windows-nsis-preflight-20261227
-      - qa/windows-orchestration-20261227
+      - qa/windows-integrated-candidate-20261228
 
 permissions:
   contents: read
@@ -37,59 +36,21 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Report offline guest capability (read-only, informational)
-        if: github.ref_name == 'qa/windows-nsis-preflight-20261227'
-        continue-on-error: true
-        run: |
-          # These are capability hints, not proof nested guests can boot. No
-          # enabling features, VM creation, network or firewall changes.
-          try {
-            Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
-              Select-Object Caption, Version, BuildNumber, OSArchitecture |
-              Format-List | Out-Host
-            Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID |
-              Select-Object EditionID | Format-List | Out-Host
-          } catch { Write-Host 'Windows edition query unavailable.' }
-          try {
-            Get-CimInstance Win32_ComputerSystem -ErrorAction Stop |
-              Select-Object HypervisorPresent | Format-List | Out-Host
-            Get-CimInstance Win32_Processor -ErrorAction Stop |
-              Select-Object VMMonitorModeExtensions, VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions |
-              Format-List | Out-Host
-          } catch { Write-Host 'Virtualization capability query unavailable.' }
-          foreach ($feature in @('Microsoft-Hyper-V-All','Microsoft-Hyper-V-Hypervisor','Containers-DisposableClientVM')) {
-            try {
-              $state = Get-WindowsOptionalFeature -Online -FeatureName $feature -ErrorAction Stop
-              if ($null -eq $state) { Write-Host "${feature}: not returned" }
-              else { Write-Host ("${feature}: " + $state.State) }
-            } catch { Write-Host "${feature}: unavailable or query unsupported" }
-          }
-          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
-            try {
-              Get-WindowsFeature -Name Hyper-V -ErrorAction Stop |
-                Select-Object Name, InstallState | Format-List | Out-Host
-            } catch { Write-Host 'Windows Server Hyper-V role query unavailable.' }
-          }
-          Write-Host ('Get-VM cmdlet present: ' + [bool](Get-Command Get-VM -ErrorAction SilentlyContinue))
-          Write-Host ('Windows Sandbox CLI (wsb) present: ' + [bool](Get-Command wsb.exe -CommandType Application -ErrorAction SilentlyContinue))
-          Write-Host ('Windows Sandbox executable present: ' + (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32/WindowsSandbox.exe') -PathType Leaf))
-          Write-Host 'Capability information only; offline guest isolation and native upgrade remain unverified.'
-
-      - name: Install locked dependencies without lifecycle scripts
+      - name: Install only the root lock and audit all dependencies
         run: |
           npm.cmd ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { throw 'Root dependency install failed' }
-          npm.cmd ci --ignore-scripts --prefix tools/windows-payload-lab
-          if ($LASTEXITCODE -ne 0) { throw 'Isolated lab dependency install failed' }
+          npm.cmd audit --audit-level=low
+          if ($LASTEXITCODE -ne 0) { throw 'Full dependency audit failed' }
+          npm.cmd audit --omit=dev --audit-level=low
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime dependency audit failed' }
+          node scripts/qa/check-windows-root-graph.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Root-only graph or runtime invariant failed' }
 
-      - name: Run lab audit and local contracts
+      - name: Exercise active packaging, transaction and retained tool contracts
         run: |
-          npm.cmd --prefix tools/windows-payload-lab audit --audit-level=low
-          if ($LASTEXITCODE -ne 0) { throw 'Lab dependency audit failed' }
-          npm.cmd --prefix tools/windows-payload-lab test
-          if ($LASTEXITCODE -ne 0) { throw 'Payload contracts failed' }
-          node --test tests/nsisCandidateAdapter.test.mjs tests/windowsUpgradeContract.test.mjs tests/nsisReleaseCandidatePlan.test.mjs tests/nsisCandidateOutput.test.mjs tests/nsisArchiveReadback.test.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS adapter or upgrade harness contracts failed' }
+          node --test tools/windows-payload-lab/payload.test.mjs tests/buildToolCompatibility.test.mjs tests/windowsRootGraph.test.mjs tests/nsisCandidateAdapter.test.mjs tests/windowsUpgradeContract.test.mjs tests/nsisReleaseCandidatePlan.test.mjs tests/nsisCandidateOutput.test.mjs tests/nsisArchiveReadback.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Integrated Windows packaging contracts failed' }
 
       - name: Stage four public, pinned build inputs
         run: |
@@ -105,24 +66,7 @@ jobs:
           Receive-Pinned 'templates.tgz' 'https://registry.npmjs.org/app-builder-lib/-/app-builder-lib-26.18.0.tgz' SHA512 '971f8a92e09264771b1027f8477200702f55385934f9c314c258ceeb7b39cbccaa4b52f0d2c4469a33da5ac3f03f7cefde885961b32152f8d77a24175d98495c'
           Receive-Pinned 'historical.exe' 'https://github.com/mandyfan10-stack/coiny/releases/download/v1.20.97/CoinGram-Setup-1.20.97.exe' SHA256 '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054'
 
-      - name: Build and verify mock Windows payload, then compile unsigned NSIS candidate
-        if: github.ref_name == 'qa/windows-nsis-preflight-20261227'
-        run: |
-          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
-          $runtime = Join-Path $base 'runtime.zip'
-          npm.cmd --prefix tools/windows-payload-lab run build:sample -- $runtime $base
-          if ($LASTEXITCODE -ne 0) { throw 'Mock payload construction or verification failed' }
-          $stages = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'coiny-unsigned-lab-*')
-          if ($stages.Count -ne 1) { throw 'Expected one freshly built payload' }
-          $payload = Join-Path $stages[0].FullName 'package/Coiny-win32-x64'
-          $compiler = Join-Path $base 'compiler.tgz'
-          $templates = Join-Path $base 'templates.tgz'
-          $output = Join-Path $base 'out'
-          node scripts/qa/nsis/assemble.mjs --unsigned-qa $payload $compiler $templates $output
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
-
       - name: Compile full mock candidate and independently read its archived payload
-        if: github.ref_name == 'qa/windows-orchestration-20261227'
         run: |
           $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
           $reader = Join-Path $env:ProgramFiles '7-Zip/7z.exe'

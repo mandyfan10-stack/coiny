@@ -88,3 +88,55 @@ test('an enrolled profile missing public metadata can neither start over nor unl
   await expect(page.getByTestId('local')).toHaveText('locked');
   expect(await writes(page)).toEqual([0,0]);
 });
+
+async function resetFromLockedForm(page) {
+  await page.getByRole('button', {name:'Сбросить шифрование аккаунта'}).click();
+  await page.getByRole('button', {name:'Да, сбросить ключи'}).click();
+}
+
+for (const returnToOriginal of [false, true]) {
+  test('late reset leaves the newly enrolled ' + (returnToOriginal ? 'returning account' : 'different account') + ' intact', async ({page}) => {
+    await open(page);
+    await enroll(page);
+    await expect(page.locator('#unlock-password')).toBeVisible();
+    await page.evaluate(() => { window.enrollmentFixture.holdReset = true; });
+    await resetFromLockedForm(page);
+    await expect.poll(() => page.evaluate(() => !!window.enrollmentFixture.resumeReset)).toBe(true);
+    await page.evaluate(() => { window.enrollmentFixture.failLocal = false; window.enrollmentFixture.visit('local-b'); });
+    await expect(page.getByTestId('owner')).toHaveText('local-b');
+    if (returnToOriginal) {
+      await page.evaluate(() => window.enrollmentFixture.visit('local-a'));
+      await expect(page.getByTestId('owner')).toHaveText('local-a');
+    }
+    await enroll(page);
+    await expect(page.getByTestId('local')).toHaveText('ready');
+    await page.evaluate(async () => { window.enrollmentFixture.resumeReset(); await window.enrollmentFixture.resetPending; });
+    await expect(page.getByTestId('local')).toHaveText('ready');
+    await expect(page.locator('.e2ee-modal-overlay')).toHaveCount(0);
+    // Revisit without supplying the password: the newer visit's local record was preserved.
+    const expectedOwner = returnToOriginal ? 'local-a' : 'local-b';
+    await page.evaluate(() => window.enrollmentFixture.visit('dummy'));
+    await expect(page.getByTestId('owner')).toHaveText('dummy');
+    await page.evaluate(id => window.enrollmentFixture.visit(id), expectedOwner);
+    await expect(page.getByTestId('local')).toHaveText('ready');
+    expect(await writes(page)).toEqual([2,3]);
+  });
+}
+
+test('explicit reset on the same visit still returns the user to setup', async ({page}) => {
+  await open(page);
+  await enroll(page);
+  await expect(page.locator('#unlock-password')).toBeVisible();
+  await resetFromLockedForm(page);
+  await expect(page.locator('#setup-password')).toBeVisible();
+  expect(await writes(page)).toEqual([1,2]);
+});
+
+test('reset cleanup removes its matching device record and keeps another profile version', async ({page}) => {
+  await open(page);
+  const remaining = await page.evaluate(async () => {
+    window.enrollmentFixture.failLocal = false;
+    return window.enrollmentFixture.resetStorageCheck();
+  });
+  expect(remaining).toEqual([false, 'new-profile', false]);
+});

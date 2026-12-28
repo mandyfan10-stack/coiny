@@ -35,6 +35,42 @@ of its cached installer cannot establish that the resources were installed.
   source/build or license clearance for the old binary. Do not copy it into a
   production product, suppress notices, or change the promotion gate on this evidence.
 
+## Where the old binary came from, and where the source trail breaks
+
+The earliest upstream copy located here is [electron-sudo, April 8, 2016](https://github.com/automation-stack/electron-sudo/commit/22b8771cf04694a7f936eddfcd18ee5b52773b45).
+That commit added only `win32/elevate.exe`. On July 1 the same maintainer
+[added sources for the Windows helper](https://github.com/automation-stack/electron-sudo/commit/a09eaecedaa857a7e1a022b64c7fac368ff1b4d3),
+without changing the EXE. The later [4.0 source tree](https://github.com/automation-stack/electron-sudo/tree/7244483a073c09a57f3bb7e8865bb9eee123c368/src/vendor/win32)
+identifies this as a modified version of Johannes Passing's project. The
+[electron-builder-binaries import on January 25, 2017](https://github.com/electron-userland/electron-builder-binaries/commit/b266aeda90e296ffb0d803d769b738d14148f72f)
+added the EXE and changed the bundle version, but did not add helper source.
+Static comparison of all five revisions (April import, July source addition,
+4.0, builder import, and release tag) returned the same 107,520-byte file,
+Git blob `66a74c0d0bbabfc0cbd83ad7233a642c495daa48`, and SHA-256
+`9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37`.
+This establishes shared bytes, not a documented transfer between maintainers.
+
+**The source bundled next to the identical binary is not an exact match.**
+The July [Visual Studio project](https://github.com/automation-stack/electron-sudo/blob/a09eaecedaa857a7e1a022b64c7fac368ff1b4d3/win32/src/Elevate/Elevate.vcxproj)
+uses v140 and an x86 Release directory, consistent with the PE's linker major
+14 and embedded PDB path. But a UTF-16LE search of the PE finds the help
+argument `prog [args]`, not `program [args]`. The unconditional help string in
+[July main.c](https://github.com/automation-stack/electron-sudo/blob/a09eaecedaa857a7e1a022b64c7fac368ff1b4d3/win32/src/Elevate/main.c)
+uses `program [args]`; its help heading also drops `on Vista`, which is present
+in the PE's help. The earlier author's main.c matches these strings, but the
+binary in that author's release is different (above). Neither source can be
+certified from the matching metadata or the historical tag alone.
+
+The July directory's [license file](https://github.com/automation-stack/electron-sudo/blob/a09eaecedaa857a7e1a022b64c7fac368ff1b4d3/win32/src/LICENSE.md)
+retains the MIT placeholder; its main.c retains the LGPL-2.1-or-later notice.
+The [newer builder source recipe](https://github.com/electron-userland/electron-builder-binaries/blob/89ad33d37602356379fc4ed7209e0b2105d7a7a0/packages/nsis/assets/nsis-elevate.sh)
+builds Kai Liu's different helper. Do not assign its notice to Passing's EXE.
+Before production redistribution, establish which source revision corresponds
+to the old binary and review the applicable redistribution terms, required
+notices and source availability. Alternatively, review a replacement's source
+and notices, define its expected identity, and prove its updater behavior in
+both native scopes. Do not loosen the historical fixture hash for either path.
+
 ## Offline data-only check
 
 After verifying the historical installer and extracting the two public

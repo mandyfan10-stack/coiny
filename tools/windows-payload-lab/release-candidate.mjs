@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
+import { verifyGraph } from '../../scripts/qa/check-windows-root-graph.mjs';
 import { verifyPreparedPayload } from './prepare-payload.mjs';
 import { labManifest, labPackagerMetadata, viteEnvironment } from './manifest.mjs';
 import { assemble, checkUnsignedEnvironment } from '../../scripts/qa/nsis/assemble.mjs';
@@ -40,6 +41,7 @@ export async function buildCandidate({ mode, zipPath, compilerArchive, templates
   // Must run before reading environment configuration, signing material, or files.
   if (isProd) requireProductionApproval();
   else checkUnsignedEnvironment(process.env);
+  await verifyGraph(root);
   const pkg = JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
   const environment = isProd ? productionEnvironment(process.env,pkg.version) : viteEnvironment(process.env);
   const signing = isProd ? nativeSigning(signingPlan(process.env)) : { mode:'unsigned-qa' };
@@ -85,6 +87,10 @@ export async function buildCandidate({ mode, zipPath, compilerArchive, templates
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const [mode,zipPath,compilerArchive,templatesArchive,oldResources,output,...extra] = process.argv.slice(2);
+  if (mode === '--production' && !output) {
+    requireProductionApproval();
+    throw new Error('Production packaging requires a separately reviewed, explicitly configured entry point.');
+  }
   if (!output || extra.length) throw new Error('Usage: release-candidate.mjs --mock-legacy-qa <runtime.zip> <compiler.tgz> <templates.tgz> <extracted-old> <fresh-qa-output>');
   try { console.log(await buildCandidate({mode,zipPath,compilerArchive,templatesArchive,oldResources,output})); }
   catch (error) { console.error(error.message);process.exitCode=1; }

@@ -718,3 +718,44 @@ test('late Saved creation cannot replace a newer forward recipient', async ({pag
  await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
  await select(page,'target'); await expect(page.locator('[data-message-id]')).toHaveCount(1);
 });
+
+test('a legacy message deleted while its realtime INSERT is decoding stays deleted', async ({ page }) => {
+ await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+ await open(page);
+ await page.evaluate(async () => {
+  const ops = window.__messageOperations;
+  const { dataService } = await import('/src/services/dataLayer.js');
+  dataService.fetchUnreadChatCounts = async () => new Map();
+  dataService.markMessagesAsRead = async () => false;
+  ops.testKey = await crypto.subtle.generateKey({ name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
+  ops.enableRealtime(ops.testKey);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ await page.evaluate(async () => {
+  const ops = window.__messageOperations;
+  const { encryptMessage } = await import('/src/utils/e2eeHelper.js');
+  const value = await encryptMessage('Legacy body', ops.testKey);
+  const row = { id:'legacy-delayed', chat_id:'source', sender_id:'peer', crypto_version:1,
+   text:'e2ee:aes-gcm:' + value.ciphertext + ':' + value.iv, created_at:'2026-10-19T13:00:00Z' };
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { started = resolve; });
+  const original = crypto.subtle.decrypt.bind(crypto.subtle);
+  crypto.subtle.decrypt = async (...args) => { started(); await gate; return original(...args); };
+  try {
+   const pending = ops.emit('messages','INSERT',row);
+   await began;
+   // Old clients can emit only the primary key on DELETE.
+   await ops.emit('messages','DELETE',{id:row.id});
+   release(); await pending;
+  } finally { release(); crypto.subtle.decrypt = original; }
+  // Following unrelated messages must still arrive.
+  await ops.emit('messages','INSERT',{...row, id:'legacy-following', text:'Following'});
+ });
+ await expect(page.locator('[data-message-id="legacy-following"]')).toContainText('Following');
+ await expect(page.locator('[data-message-id="legacy-delayed"]')).toHaveCount(0);
+ await expect.poll(() => page.evaluate(async () => {
+  const db = await import('/src/utils/indexedDbHelper.js');
+  return (await db.getCachedMessagesForChat('source','self')).filter(m=>m.id.startsWith('legacy-')).map(m=>m.id);
+ })).toEqual(['legacy-following']);
+});

@@ -924,3 +924,48 @@ for (const [muted, enhanced] of [[false, false], [true, false], [false, true]]) 
   });
   expect(after).toEqual({ enabled: !muted, state: 'live', connection: 'connected', captures: before.captureCount + 1, pcs: before.pcs });
 });
+
+for (const stage of ['permission', 'replacement']) test(`native display end during camera ${stage} preserves the explicit switch`, async ({ page }) => {
+  await openCallerOverlayCall(page);
+  await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__callTransportTest.apis.B.remoteVideoStream))).toBe(true);
+  await page.getByRole('button', { name: 'Демонстрация экрана', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.apis.B.callState.isRemoteScreenSharing)).toBe(true);
+  await page.evaluate(stage => {
+    const c = window.__callTransportTest;
+    if (stage === 'permission') c.holdVideo = true;
+    else {
+      const replace = RTCRtpSender.prototype.replaceTrack;
+      RTCRtpSender.prototype.replaceTrack = async function (track) {
+        const result = await replace.call(this, track);
+        if (!c.cameraAssigned && c.captures.some(x => x.kind === 'camera' && x.stream.getTracks().includes(track))) {
+          await new Promise(resolve => { c.cameraAssigned = resolve; });
+        }
+        return result;
+      };
+    }
+  }, stage);
+  await page.getByRole('button', { name: 'Включить камеру', exact: true }).click();
+  await expect.poll(() => page.evaluate(stage => {
+    const c = window.__callTransportTest;
+    return typeof (stage === 'permission' ? c.captures.at(-1)?.release : c.cameraAssigned);
+  }, stage)).toBe('function');
+  const requestedTrackId = await page.evaluate(stage => {
+    const c = window.__callTransportTest;
+    const pending = c.captures.at(-1);
+    const display = c.apis.A.localVideoStream.getVideoTracks()[0];
+    display.stop(); display.dispatchEvent(new Event('ended'));
+    c.holdVideo = false;
+    (stage === 'permission' ? pending.release : c.cameraAssigned)();
+    return pending.stream.getVideoTracks()[0].id;
+  }, stage);
+  await expect(page.getByRole('button', { name: 'Выключить камеру', exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(id => {
+    const { apis: { A, B }, pcs, captures } = window.__callTransportTest;
+    const track = A.localVideoStream?.getVideoTracks()[0];
+    return track?.id === id && track.readyState === 'live' && !A.isScreenSharing
+      && pcs.some(pc => pc.fixtureOwner === 'A' && pc.getSenders().some(sender => sender.track === track))
+      && captures.filter(c => c.kind === 'camera').length === 2
+      && Boolean(B.remoteVideoStream) && !B.callState.isRemoteScreenSharing;
+  }, requestedTrackId)).toBe(true);
+});

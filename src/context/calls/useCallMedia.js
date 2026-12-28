@@ -11,6 +11,7 @@ export function useCallMedia({
   const mounted = useRef(true);
   const operation = useRef(0);
   const handoff = useRef(null);
+  const requestedCamera = useRef(null);
   const latest = useRef({ callState, currentUser });
   latest.current = { callState, currentUser };
   useEffect(() => {
@@ -69,7 +70,7 @@ export function useCallMedia({
     const previous = localVideoStreamRef.current;
     const videoTrack = stream.getVideoTracks()[0];
     const targets = new Set();
-    const swap = { previous, cameraEnded: false };
+    const swap = { previous, previousEnded: false };
     handoff.current = swap;
     let ready = false;
     try {
@@ -104,7 +105,7 @@ export function useCallMedia({
       throw error;
     } finally {
       if (handoff.current === swap) handoff.current = null;
-      if (!ready && swap.cameraEnded) previous?.getVideoTracks()[0]?.onended?.();
+      if (!ready && swap.previousEnded) previous?.getVideoTracks()[0]?.onended?.();
     }
     if (!current(token)) { stopStreamTracks(stream); return false; }
     previous?.getTracks().forEach(track => { track.onended = null; });
@@ -119,7 +120,7 @@ export function useCallMedia({
         wasCameraActiveRef.current = false;
         // Switching senders is atomic: a stop signal mid-replace would erase
         // the receiver's track even if the new source then uses that sender.
-        if (handoff.current?.previous === stream) { handoff.current.cameraEnded = true; return; }
+        if (handoff.current?.previous === stream) { handoff.current.previousEnded = true; return; }
         // A permission picker may still be open. Do not cancel its operation.
         void clearVideo({ ...token, operation: operation.current });
       };
@@ -154,11 +155,13 @@ export function useCallMedia({
       await clearVideo(token);
       return;
     }
+    requestedCamera.current = token;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
       if (!current(token)) { stopStreamTracks(stream); return; }
       if (await activate(stream, token, false)) wasCameraActiveRef.current = false;
     } catch { report(token, 'Не удалось получить доступ к камере. Проверьте разрешения.'); }
+    finally { if (requestedCamera.current === token) requestedCamera.current = null; }
   };
   const toggleCallScreenShare = async () => {
     if (screenStreamRef.current) { await stopScreenSharing(true); return; }
@@ -172,7 +175,15 @@ export function useCallMedia({
       wasCameraActiveRef.current = Boolean(localVideoStreamRef.current);
       const screenTrack = stream.getVideoTracks()[0];
       screenTrack.onended = () => {
-        if (current(token, false) && screenStreamRef.current === stream) void stopScreenSharing(true);
+        if (!current(token, false) || screenStreamRef.current !== stream) return;
+        // The user can stop sharing in the browser while an explicit switch
+        // to the camera is pending. Do not supersede it with an implicit grant.
+        const camera = requestedCamera.current;
+        if (camera && current(camera)) {
+          wasCameraActiveRef.current = false;
+          if (handoff.current?.previous === stream) handoff.current.previousEnded = true;
+          else void clearVideo(camera);
+        } else void stopScreenSharing(true);
       };
       if (!await activate(stream, token, true)) return;
     } catch {
