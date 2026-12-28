@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { detachRemoteAudioElement } from '../src/context/calls/mediaTrackHelpers.js';
 import { access } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -130,5 +131,9 @@ test('media lifetime depends on call identity and uses current crypto callbacks'
 test('audio analyzer lifecycle stops prior instances and handles ended tracks', () => {
   assert.match(callTransport, /audioAnalyzersRef.current\[key\]\?\.stop\(\)/);
   assert.match(callTransport, /track.onended/);
-  assert.match(callTransport, /element.srcObject = null/);
+  assert.match(callTransport, /if \(element\.srcObject === stream\) detachRemoteAudioElement\(element\)/);
+  const element = { srcObject: {}, removed: false, remove() { this.removed = true; } };
+  detachRemoteAudioElement(element);
+  assert.equal(element.srcObject, null);
+  assert.equal(element.removed, true);
 });

@@ -38,3 +38,24 @@ export async function checkLegacyUpdater(payload, signed = false) {
   // For signed images, original bytes are checked before signing; OS trust +
   // exact leaf pin and a separately verified post-sign snapshot are mandatory.
 }
+
+// Unlike restoreLegacyUpdater, the manual QA variant never requests or reads
+// the old EXE. This is the complete, public 96-byte v1.20.97 configuration.
+export const manualUpdateConfig = 'owner: mandyfan10-stack\nrepo: coiny\nprovider: github\nupdaterCacheDirName: coingram-chat-updater\n';
+export async function addManualUpdateConfig(payload) {
+  if (sha256(manualUpdateConfig) !== oldRelease.configSha256) throw new Error('Public metadata pin mismatch');
+  await checkedFile(path.join(payload,'LICENSE'), oldRelease.licenseSha256, 64 * 1024);
+  const target = path.join(payload,'resources');
+  await requireHelperAbsent(target);
+  await writeFile(path.join(target,'app-update.yml'), manualUpdateConfig, {flag:'wx'});
+}
+async function requireHelperAbsent(dir) {
+  try { await lstat(path.join(dir,'elevate.exe')); }
+  catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  throw new Error('Manual QA payload must omit elevate.exe');
+}
+export async function checkManualUpdate(payload) {
+  const dir = path.join(payload,'resources');
+  await requireHelperAbsent(dir);
+  await checkedFile(path.join(dir,'app-update.yml'),oldRelease.configSha256,4096);
+}

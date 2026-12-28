@@ -6,7 +6,7 @@ import { copyFile, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, stat,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkLegacyUpdater } from './legacy-updater.mjs';
+import { checkLegacyUpdater, checkManualUpdate } from './legacy-updater.mjs';
 import { verifyWindowsSignature } from '../../verify-windows-signature.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -68,8 +68,9 @@ async function extract(file, source, work, names) {
 const required = new Set(('Coiny.exe LICENSE LICENSES.chromium.html chrome_100_percent.pak chrome_200_percent.pak d3dcompiler_47.dll ' +
   'dxcompiler.dll dxil.dll ffmpeg.dll icudtl.dat libEGL.dll libGLESv2.dll locales resources resources.pak snapshot_blob.bin ' +
   'v8_context_snapshot.bin version vk_swiftshader.dll vk_swiftshader_icd.json vulkan-1.dll').split(' '));
-export async function inspectPayload(payload, electronVersion, { legacyUpdater = false, signed = false } = {}) {
-  const allowedResources = legacyUpdater ? new Set(['app.asar','app-update.yml','elevate.exe']) : new Set(['app.asar']);
+export async function inspectPayload(payload, electronVersion, { legacyUpdater = false, manualNoHelper = false, signed = false } = {}) {
+  if (manualNoHelper && (legacyUpdater || signed)) throw new Error('Manual no-helper QA mode is exclusive and unsigned only');
+  const allowedResources = legacyUpdater ? new Set(['app.asar','app-update.yml','elevate.exe']) : manualNoHelper ? new Set(['app.asar','app-update.yml']) : new Set(['app.asar']);
   // Only prepared Electron x64 payloads, never the source tree, caches, links, or arbitrary siblings.
   const entries = await readdir(payload, { withFileTypes: true });
   if (entries.length !== required.size || entries.some(e => !required.has(e.name))) throw new Error('Unexpected packaged Electron runtime layout');
@@ -91,6 +92,7 @@ export async function inspectPayload(payload, electronVersion, { legacyUpdater =
   }
   if ((await readFile(path.join(payload, 'version'), 'utf8')).trim() !== electronVersion) throw new Error('Electron runtime version differs from the project pin');
   await assertPe(path.join(payload, 'Coiny.exe'), 0x8664);
+  if (manualNoHelper) await checkManualUpdate(payload);
   if (legacyUpdater) {
     await checkLegacyUpdater(payload, signed);
     await assertPe(path.join(payload,'resources','elevate.exe'), 0x14c);
@@ -190,7 +192,7 @@ function inspectNativeUnsigned(file) {
     { env: { ...env, COINY_PENDING_PE: file }, encoding: 'utf8' }).trim().replace(/^\uFEFF/, ''));
   verifyWindowsSignature({ ...result, expectedSigned: 'false' });
 }
-export async function assemble({ payload, compilerArchive, templatesArchive, output, signing, verifyPayload, legacyUpdater = false }) {
+export async function assemble({ payload, compilerArchive, templatesArchive, output, signing, verifyPayload, legacyUpdater = false, manualNoHelper = false }) {
   if (!signing || !['unsigned-qa', 'signed'].includes(signing.mode)) throw new Error('Explicit signing mode required');
   if (signing.mode === 'signed' && (process.platform !== 'win32' || typeof signing.signAndInspect !== 'function' ||
     typeof signing.inspect !== 'function' || !/^[0-9a-f]{40}$/i.test(signing.thumbprint))) throw new Error('Signed build requires native signer and certificate pin');
@@ -199,10 +201,11 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const version = legacyConfig(pkg);
   if (!(await lstat(payload)).isDirectory()) throw new Error('Not a regular payload directory');
-  const payloadOptions = { legacyUpdater, signed: signing.mode === 'signed' };
+  if (manualNoHelper && (legacyUpdater || signing.mode !== 'unsigned-qa')) throw new Error('Manual no-helper QA mode is exclusive and unsigned only');
+  const payloadOptions = { legacyUpdater, manualNoHelper, signed: signing.mode === 'signed' };
   await inspectPayload(payload, pkg.devDependencies.electron, payloadOptions);
   // A signed build also requires the independent ASAR/PE/fuses/content verifier.
-  if ((signing.mode === 'signed' || legacyUpdater) && typeof verifyPayload !== 'function') throw new Error('Signed build requires an independent payload gate');
+  if ((signing.mode === 'signed' || legacyUpdater || manualNoHelper) && typeof verifyPayload !== 'function') throw new Error('Independent payload gate required');
   const stage = await mkdtemp(path.join(tmpdir(), 'coiny-nsis-'));
   const verify = async (target, sign) => {
     if (signing.mode !== 'signed') { if (process.platform === 'win32') inspectNativeUnsigned(target); return; }
@@ -228,6 +231,7 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
     await checkInputFile(path.join(root,'build','icon.ico'), 'build/icon.ico');
     await checkInputFile(path.join(here,'messages.nsh'), 'messages.nsh');
     console.log(`Pinned NSIS inputs present: ${templateMembers.length} template files, icon, messages and native compiler; host ${process.platform}.`);
+    let detachedSha256;
     for (const uninstall of [true, false]) {
       await writeFile(path.join(templates, 'candidate.nsi'), sourceText({ templates, payload: snapshot, version, kib, uninstall }));
       execFileSync(compiler, [win ? '/NOCONFIG' : '-NOCONFIG', win ? '/V2' : '-V2', 'candidate.nsi'], {
@@ -236,14 +240,15 @@ export async function assemble({ payload, compilerArchive, templatesArchive, out
       const image = path.join(templates, uninstall ? 'detached.exe' : 'candidate.exe');
       await assertPe(image, 0x14c);
       await verify(image, true);
+      if (uninstall && manualNoHelper) detachedSha256 = await hashFile(image, 'sha256');
     }
     await mkdir(output, { recursive: true });
-    const target = path.join(output, 'CoinGram-Setup-' + version + '.exe');
+    const target = path.join(output, (manualNoHelper ? 'Coiny-QA-Manual-NoHelper-' : 'CoinGram-Setup-') + version + '.exe');
     await copyFile(path.join(templates, 'candidate.exe'), target, constants.COPYFILE_EXCL);
     await verify(target, false);
     const digest = await hashFile(target, 'sha256');
     await writeFile(target + '.sha256', digest + '  ' + path.basename(target) + '\n', { flag: 'wx' });
-    return { target, sha256: digest, bytes: (await stat(target)).size, mode: signing.mode };
+    return { target, sha256: digest, bytes: (await stat(target)).size, mode: signing.mode, ...(manualNoHelper ? {detachedSha256} : {}) };
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

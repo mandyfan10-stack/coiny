@@ -502,3 +502,40 @@ test('sidebar distinguishes failed global search from an empty result and retrie
   await expect(page.getByText('Пользователи не найдены', { exact: true })).toBeVisible();
   await expect(page.getByRole('searchbox', { name: 'Поиск чатов и сообщений' })).toHaveValue('alex');
 });
+
+test('backgrounding a story preserves its remaining viewing time and manual pause', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await ready(page, '?list&surface=story-playback');
+  await page.clock.install();
+  const setHidden = hidden => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await page.getByRole('button', { name: 'История Анна' }).first().click();
+  const viewer = page.getByRole('dialog', { name: 'Просмотр истории' });
+  const caption = viewer.locator('.story-caption');
+  await expect(caption).toHaveText('Рабочее место');
+  await expect(viewer.locator('.story-img')).toBeVisible();
+
+  await page.clock.fastForward(2500);
+  await setHidden(true);
+  await page.clock.fastForward(7000);
+  await expect(caption).toHaveText('Рабочее место');
+  await setHidden(false);
+  await page.clock.fastForward(800);
+  await expect(caption).toHaveText('Рабочее место');
+  await page.clock.fastForward(2500);
+  await expect(caption).toHaveText('Вторая история');
+
+  await viewer.getByRole('button', { name: 'Пауза', exact: true }).click();
+  await setHidden(true);
+  await page.clock.fastForward(7000);
+  await setHidden(false);
+  await page.clock.fastForward(7000);
+  await expect(caption).toHaveText('Вторая история');
+  await viewer.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
+  await page.clock.fastForward(5100);
+  await expect(viewer).toHaveCount(0);
+});

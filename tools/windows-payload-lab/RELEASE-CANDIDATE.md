@@ -130,3 +130,43 @@ remaining installer-only filenames. It checks the extracted EXE fuses and
 the final unsigned installer status. Both scope arguments are validated in
 **file preflight mode only**. No installer is run or uploaded, no release
 credentials are provided, and no release or deployment is triggered.
+
+### Separate experiment: manual release-page update, without the app elevation helper
+
+This **unsigned, mock-only** mode does not take the v1.20.97 installer or
+any extracted old binary as input. From a clean root install, use the same
+digest-pinned Electron runtime, NSIS compiler and app-builder-lib templates:
+
+    node tools/windows-payload-lab/release-candidate.mjs --mock-manual-no-helper-qa RUNTIME.zip COMPILER.tgz TEMPLATES.tgz NEW-QA-DIRECTORY
+
+Never use the resulting EXE on a user PC. Open it **as an archive** using
+7-Zip into a fresh directory, then run:
+
+    node scripts/qa/nsis/verify-archive-readback.mjs --manual-no-helper-qa READBACK NEW-QA-DIRECTORY/QA-PAYLOAD-SHA256.json
+
+The alternative has a distinct QA filename. It checks the current built ASAR
+for the external release-page link and absence of native updater references;
+the 75 prepared files must remain byte-identical after adding only the pinned
+96-byte metadata. Readback requires 76 payload files, the historical config hash,
+no helper (including a renamed loose copy with its known digest) and the same
+8 installer-only entries. The seven static entries must match the pinned compiler
+bundle; the uninstaller must match the separate compiler-produced PE digest in
+QA-DETACHED-UNINSTALLER.json next to the manifest. The baseline continues to require 77 payload files,
+including the exact helper hash; the readback modes are not interchangeable.
+The dual-mode QA workflow also passes the independent historical-mode manifest
+as the last argument to the manual readback command: all 76 common file names
+and all 76 SHA-256 values must match (same source tree and toolchain).
+
+This models the upstream packElevateHelper:false option only for assisted scope
+selection. The existing strict config refuses perMachine:true; no change to the
+scope UI, NSIS UAC plugin, installer-cache copy, or previous-uninstaller logic.
+It is not a workaround for a machine-only automatic updater. Static checks do
+not establish compatibility of arbitrary external clients, UAC, startup, data
+retention or old→new upgrades. The required, offline, two-scope interactive
+Windows rehearsal (including no stale old helper after upgrade), manual click
+through a synthetic release response, and separate signed path are outstanding.
+The production and historical gates remain unchanged.
+
+The existing windows-upgrade.ps1 and --check-installed-updater assert the legacy
+77-file contract; do not use or weaken them as a no-helper pass. The separate
+manual-mode native upgrade rehearsal has not been run.

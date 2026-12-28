@@ -75,6 +75,7 @@ function Harness() {
   const [privateKey, setPrivateKey] = useState(null);
   const stories = [{ id: 'anna-story', userId: anna.id, userName: anna.name, userAvatar: anna.avatar,
     viewed: false, media: '/code_story.png', caption: 'Рабочее место', timestamp: 'Сегодня', views: [] }];
+  if (surface === 'story-playback') stories.push({ ...stories[0], id: 'anna-second', caption: 'Вторая история' });
   const ui = useChatUiState(currentUser);
   const { setActiveChatId } = ui;
   const activeChat = chats.find(item => item.id === ui.activeChatId);

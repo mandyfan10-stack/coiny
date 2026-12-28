@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - qa/windows-integrated-candidate-20261228
+      - qa/windows-manual-nohelper-20261228
 
 permissions:
   contents: read
@@ -111,3 +112,21 @@ jobs:
           node scripts/qa/windows-upgrade.mjs --check-files $legacy $candidate $digest $version allusers
           if ($LASTEXITCODE -ne 0) { throw 'Machine-scope file preflight failed' }
           Write-Host "Native compiler preflight passed. No installer ran, no artifacts published. Upgrade compatibility is NOT verified."
+
+      - name: Separate unsigned manual-update experiment (no historical helper or installer input)
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          $reader = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          $output = Join-Path $base 'manual-out'
+          $readback = Join-Path $base 'manual-readback'
+          node --test tests/nsisManualNoHelper.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Manual QA contract tests failed' }
+          node tools/windows-payload-lab/release-candidate.mjs --mock-manual-no-helper-qa (Join-Path $base 'runtime.zip') (Join-Path $base 'compiler.tgz') (Join-Path $base 'templates.tgz') $output
+          if ($LASTEXITCODE -ne 0) { throw 'Manual QA compile failed' }
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          & $reader x "-o$readback" (Join-Path $output "Coiny-QA-Manual-NoHelper-$version.exe") | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Manual QA readback failed' }
+          node scripts/qa/nsis/verify-archive-readback.mjs --manual-no-helper-qa $readback (Join-Path $output 'QA-PAYLOAD-SHA256.json') (Join-Path $base 'out/QA-PAYLOAD-SHA256.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Manual QA payload bytes or absence invariant failed' }
+          node scripts/verify-electron-fuses.mjs (Join-Path $readback 'Coiny.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Manual QA readback fuse check failed' }

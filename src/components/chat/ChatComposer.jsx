@@ -27,7 +27,7 @@ export default function ChatComposer({
   setShowEmojiPicker,
   emojiRef,
   installedStickers,
-  sendMessage,
+  sendPickerMedia,
   fileInputRef,
   handleFileChange,
   uploading,
@@ -229,16 +229,8 @@ export default function ChatComposer({
                     isOpen={showEmojiPicker}
                     onClose={() => setShowEmojiPicker(false)}
                     onSelectEmoji={handleEmojiClick}
-                    onSelectSticker={(stickerTag, fileUrl) => {
-                      if (editingMessage || !canSendMedia) return;
-                      sendMessage(stickerTag, replyingTo?.id, fileUrl);
-                      setReplyingTo(null);
-                    }}
-                    onSelectGif={(gifUrl) => {
-                      if (editingMessage || !canSendMedia) return;
-                      sendMessage('', replyingTo?.id, gifUrl);
-                      setReplyingTo(null);
-                    }}
+                    onSelectSticker={sendPickerMedia}
+                    onSelectGif={url => sendPickerMedia('', url)}
                     installedStickers={installedStickers}
                     onOpenStickerSettings={() => {
                       openSettings('stickers');

@@ -310,7 +310,7 @@ export function useChatRealtime({
               messages: item.messages.map(message => {
                 if (message.id !== row.id) return message;
                 const fields = { replyTo: row.reply_to ?? null, read: message.read || row.read, reactions: row.reactions || [] };
-                updateCachedMessageFields(row.id, fields);
+                updateCachedMessageFields(row.id, fields, { chatId: item.id, userId: currentUser.id });
                 return { ...message, ...fields };
               }) } : item));
             if (row.edited_at && row.edited_at !== existing.editedAt) {

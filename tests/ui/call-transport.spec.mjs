@@ -969,3 +969,97 @@ for (const stage of ['permission', 'replacement']) test(`native display end duri
       && Boolean(B.remoteVideoStream) && !B.callState.isRemoteScreenSharing;
   }, requestedTrackId)).toBe(true);
 });
+
+for (const group of [false, true]) test(`${group ? 'group' : 'personal'} replacement audio arriving before retirement of the old track plays only once`, async ({ page }) => {
+  await open(page, group ? '?group=1' : '');
+  await start(page);
+  await connected(page);
+  await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const source = c.pcs.find(pc => pc.fixtureOwner === 'A');
+    const remote = c.pcs.find(pc => pc.fixtureOwner === 'B');
+    const old = remote.getReceivers().find(r => r.track?.kind === 'audio').track;
+    c.originalIncomingAudio = old;
+    // Some clients renegotiate a new microphone before retiring the old
+    // transceiver. Use two real RTP tracks; do not mock the ontrack handler.
+    const extra = source.getSenders().find(s => s.track?.kind === 'audio').track.clone();
+    source.addTrack(extra, new MediaStream([extra]));
+  });
+  // Toggle from the application UI to run its normal renegotiation.
+  await page.getByRole('button', { name: 'Camera A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const recv = c.pcs.find(pc => pc.fixtureOwner === 'B').getReceivers();
+    return recv.filter(r => r.track?.kind === 'audio' && r.track.readyState === 'live').length;
+  })).toBe(2);
+  const sinks = page.locator('audio.webrtc-remote-audio-feed[data-call-peer="A"]');
+  await expect(sinks).toHaveCount(1);
+  await expect.poll(() => sinks.evaluate(el => el.srcObject?.getAudioTracks()[0] !== window.__callTransportTest.originalIncomingAudio)).toBe(true);
+  await page.evaluate(() => {
+    const previous = window.__callTransportTest.originalIncomingAudio;
+    previous.stop();
+    previous.dispatchEvent(new Event('ended'));
+  });
+  await expect(sinks).toHaveCount(1);
+  expect(await sinks.evaluate(el => el.srcObject?.getAudioTracks()[0]?.readyState)).toBe('live');
+  await advancing(page, await snapshot(page));
+});
+
+test('a later gesture can start remote call audio after the first retry was also blocked', async ({ page }) => {
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      if (this.classList.contains('webrtc-remote-audio-feed') && this.id.startsWith('webrtc-audio-A-')) {
+        if (this.testPlaybackBinding !== this.srcObject) {
+          this.testPlaybackBinding = this.srcObject;
+          this.dataset.playAttempts = '0';
+          this.dataset.playDenials = '0';
+          delete this.dataset.started;
+        }
+        this.dataset.playAttempts = String(Number(this.dataset.playAttempts) + 1);
+        if (!window.__allowRemotePlayback) {
+          this.dataset.playDenials = String(Number(this.dataset.playDenials) + 1);
+          this.autoplay = false;
+          this.pause();
+          return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'));
+        }
+        return play.apply(this, args).then(() => { this.dataset.started = 'true'; });
+      }
+      return play.apply(this, args);
+    };
+  });
+  await open(page);
+  await start(page);
+  const remote = page.locator('audio.webrtc-remote-audio-feed[data-call-peer="A"]');
+  await expect(remote).toHaveCount(1);
+  // Isolate autoplay from ICE: feed the receiver a continuously producing
+  // local fixture track. Other transport tests assert actual bilateral RTP.
+  // The fixture only identifies peer ownership when it sends SDP. A receiver
+  // ontrack can precede that send (especially on WebKit).
+  await expect.poll(() => page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const pc = c.pcs.find(peer => peer.fixtureOwner === 'B');
+    return typeof pc?.ontrack === 'function' && c.captures.some(cap =>
+      cap.stream.getAudioTracks().some(track => track.readyState === 'live'));
+  })).toBe(true);
+  const sourceId = await page.evaluate(() => {
+    const c = window.__callTransportTest;
+    const source = c.captures.flatMap(cap => cap.stream.getAudioTracks()).find(track => track.readyState === 'live');
+    const pc = c.pcs.find(peer => peer.fixtureOwner === 'B');
+    pc.ontrack({ track: source, streams: [] });
+    return source.id;
+  });
+  await expect.poll(() => remote.evaluate(el => el.srcObject.getAudioTracks()[0].id)).toBe(sourceId);
+  await expect(remote).toHaveAttribute('data-play-attempts', '1');
+  await page.keyboard.press('Shift');
+  await expect(remote).toHaveAttribute('data-play-attempts', '2');
+  // Native autoplay heuristics may resume a live MediaStream independently
+  // of our deliberately rejected application calls (notably on WebKit).
+  // Assert both denials and that no application play promise succeeded yet.
+  await expect(remote).toHaveAttribute('data-play-denials', '2');
+  expect(await remote.getAttribute('data-started')).toBeNull();
+  await page.evaluate(() => { window.__allowRemotePlayback = true; });
+  await page.getByRole('button', { name: 'Mute B', exact: true }).click();
+  await expect(remote).toHaveAttribute('data-started', 'true');
+  await expect.poll(() => remote.evaluate(el => !el.paused && el.srcObject.getAudioTracks()[0].readyState === 'live')).toBe(true);
+});

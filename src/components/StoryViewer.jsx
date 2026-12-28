@@ -1,5 +1,5 @@
 import './Stories.css';
-import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useChat } from '../context/ChatContext';
 import {
   X,
@@ -15,6 +15,12 @@ import useResolvedMedia from '../hooks/useResolvedMedia';
 import useOverlayFocus from '../hooks/useOverlayFocus';
 import { personAvatarFallback } from '../context/chat/avatarFallback';
 import { triggerHaptic } from '../hooks/useMessageTouch';
+
+function watchVisibility(notify) {
+  document.addEventListener('visibilitychange', notify);
+  return () => document.removeEventListener('visibilitychange', notify);
+}
+const isPageHidden = () => document.hidden;
 
 export default function StoryViewer() {
   const {
@@ -44,7 +50,8 @@ export default function StoryViewer() {
   const replyScopeRef = useRef(replyScope);
   replyScopeRef.current = replyScope;
 
-  const isPaused = isManualPaused || isHolding || replySending || Boolean(replyText);
+  const pageHidden = useSyncExternalStore(watchVisibility, isPageHidden, () => false);
+  const isPaused = pageHidden || isManualPaused || isHolding || replySending || Boolean(replyText);
 
   useEffect(() => {
     if (activeStoryId) {
@@ -200,28 +207,20 @@ export default function StoryViewer() {
       return;
     }
 
-    if (isPaused) {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
-      if (startTimeRef.current) {
-        const elapsed = Date.now() - startTimeRef.current;
-        remainingTimeRef.current = Math.max(0, remainingTimeRef.current - elapsed);
-        startTimeRef.current = null;
-      }
-      return;
-    }
+    if (isPaused) return;
 
     startTimeRef.current = Date.now();
     timeoutRef.current = setTimeout(() => {
-      handleNext();
+      // A timer already in the event queue must not navigate a hidden page.
+      if (!document.hidden) handleNext();
     }, remainingTimeRef.current);
 
     return () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+      if (startTimeRef.current !== null) {
+        remainingTimeRef.current = Math.max(0, remainingTimeRef.current - (Date.now() - startTimeRef.current));
+        startTimeRef.current = null;
       }
     };
   }, [

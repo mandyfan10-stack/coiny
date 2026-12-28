@@ -218,6 +218,25 @@ export default function ChatArea() {
 
   const search = useChatSearch({ activeChat, scrollToMessage: scroll.scrollMessageIntoView });
 
+  const acknowledgeReply = () => {
+    if (replyingTo && draftRef.current.owner === draftOwner && draftRef.current.value.replyTo === replyingTo &&
+        replyRevision.current === submittedReplyRevision) setReplyingTo(null);
+  };
+
+  const sendPickerMedia = async (text, url) => {
+    if (editingMessage || !canPost || !canSendMedia || recipientMissingE2EE) return;
+    const visit = operationScope.current;
+    setOperationError('');
+    try {
+      const result = await sendMessage(text, replyingTo?.id, url);
+      if (operationScope.current !== visit) return;
+      if (result === false) throw new Error();
+      acknowledgeReply();
+    } catch {
+      if (operationScope.current === visit) setOperationError('Не удалось отправить вложение.');
+    }
+  };
+
   const { uploading, uploadAndSendRecord, handleFileChange, handlePaste } = useChatMediaUpload({
     activeChat,
     currentUser,
@@ -228,10 +247,7 @@ export default function ChatArea() {
     e2eePrivateKey,
     sendMessage,
     replyingTo,
-    acknowledgeReply: () => {
-      if (replyingTo && draftRef.current.owner === draftOwner && draftRef.current.value.replyTo === replyingTo &&
-          replyRevision.current === submittedReplyRevision) setReplyingTo(null);
-    },
+    acknowledgeReply,
     isBlocked: Boolean(editingMessage || sending || !canPost || !canSendMedia || recipientMissingE2EE),
   });
 
@@ -542,7 +558,7 @@ export default function ChatArea() {
         setShowEmojiPicker,
         emojiRef,
         installedStickers,
-        sendMessage,
+        sendPickerMedia,
         fileInputRef,
         handleFileChange,
         uploading,
