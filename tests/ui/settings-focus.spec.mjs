@@ -79,3 +79,20 @@ test('settings remain open on logout failure and close after a successful retry'
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await page.evaluate(() => window.__settingsTest.loggedOut)).toBe(true);
 });
+
+test('reduced-motion settings open without waiting for animation frames', async ({page}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.routeWebSocket(/^wss?:/, route => {
+    if (['localhost', '127.0.0.1'].includes(new URL(route.url()).hostname)) route.connectToServer(); else route.close();
+  });
+  await page.route(/^https?:/, route => ['localhost', '127.0.0.1'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+  await page.goto('/tests/ui/settings-fixture.html');
+  const opener = page.getByRole('button', { name: 'Открыть настройки', exact: true });
+  await opener.focus();
+  // Simulate a throttled renderer: there is no entry animation to paint.
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  await opener.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Закрыть настройки' })).toBeFocused();
+});

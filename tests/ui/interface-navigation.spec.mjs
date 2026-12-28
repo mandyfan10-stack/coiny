@@ -539,3 +539,59 @@ test('backgrounding a story preserves its remaining viewing time and manual paus
   await page.clock.fastForward(5100);
   await expect(viewer).toHaveCount(0);
 });
+
+// No realtime backend is needed here. Do not let Vite's development reload
+// replace the rendered fixture between opening the settings panel and typing.
+async function readySearchLayer(page) {
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:/, route => {
+    const local = ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname);
+    return local ? route.continue() : route.abort();
+  });
+  await ready(page);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+}
+
+test('chat find shortcut leaves the foreground settings dialog and its keyboard focus alone', async ({ page }) => {
+  await readySearchLayer(page);
+  await page.evaluate(() => window.__interfaceTest.openSettings('profile'));
+  const close = page.getByRole('button', { name: 'Закрыть настройки' });
+  await expect(close).toBeFocused();
+  const name = page.locator('#name-input');
+  await name.focus();
+  await page.keyboard.press('Control+f');
+  await expect(page.getByTestId('chat-search-bar')).toHaveCount(0);
+  await expect(name).toBeFocused();
+  await close.click();
+  await expect(close).toHaveCount(0);
+  await page.keyboard.press('Control+f');
+  await expect(page.getByTestId('chat-search-input')).toBeFocused();
+});
+
+test('Escape in settings preserves an existing chat search and its query', async ({ page }) => {
+  await readySearchLayer(page);
+  await page.getByRole('button', { name: 'Поиск в чате', exact: true }).click();
+  const search = page.getByTestId('chat-search-input');
+  await search.fill('обеда');
+  await page.evaluate(() => window.__interfaceTest.openSettings());
+  await expect(page.getByRole('button', { name: 'Закрыть настройки' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Закрыть настройки' })).toHaveCount(0);
+  await expect(search).toHaveValue('обеда');
+});
+
+test('Android Back dismisses in-chat search before leaving the conversation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await readySearchLayer(page);
+  const trigger = page.getByRole('button', { name: 'Поиск в чате', exact: true });
+  await trigger.click();
+  const input = page.getByTestId('chat-search-input');
+  await input.fill('обеда');
+  await expect(page.getByTestId('chat-search-counter')).toHaveText('1 из 1');
+  expect(await back(page)).toBe(true);
+  await expect(input).toHaveCount(0);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  await expect(trigger).toBeFocused();
+  expect(await back(page)).toBe(true);
+  await expect(page.locator('.chat-header-title')).toHaveCount(0);
+});

@@ -5,16 +5,28 @@ import useResolvedMedia from '../../hooks/useResolvedMedia';
 import useImageFallback from '../../hooks/useImageFallback';
 import { getGifImageSources } from '../../utils/gifImageSources';
 
-function AttachmentUnavailable({ compact = false }) {
+// A storage miss while offline is not a permanent failure. Retry only the
+// requested bubble, without reopening the chat or refetching every attachment.
+function useRetryableAttachment(mediaUrl, chatId, mimeType) {
+  const [attempt, setAttempt] = useState(0);
+  const media = useResolvedMedia(mediaUrl, chatId, mimeType, attempt);
+  return { ...media, retry: media.error ? () => setAttempt(n => n + 1) : null };
+}
+
+function AttachmentUnavailable({ compact = false, retry }) {
   return (
     <div className={'bubble-media-error' + (compact ? ' bubble-media-error-compact' : '')}>
-      Вложение недоступно
+      <span>Вложение недоступно</span>
+      {retry && <button type="button" className="bubble-image-retry" onClick={event => {
+        event.stopPropagation();
+        retry();
+      }}>Повторить</button>}
     </div>
   );
 }
 
 function DecryptedImage({ mediaUrl, chatId, onOpen }) {
-  const { url, loading, error } = useResolvedMedia(mediaUrl, chatId, 'image/png');
+  const { url, loading, error, retry } = useRetryableAttachment(mediaUrl, chatId, 'image/png');
   const image = useImageFallback(getGifImageSources(url));
   if (loading) {
     return (
@@ -23,7 +35,7 @@ function DecryptedImage({ mediaUrl, chatId, onOpen }) {
       </div>
     );
   }
-  if (error || !url) return <AttachmentUnavailable />;
+  if (error || !url) return <AttachmentUnavailable retry={retry} />;
   if (image.failed) return <div className="bubble-media-error bubble-image-error" role="status">
     <span>Не удалось загрузить изображение</span>
     <button type="button" className="bubble-image-retry" onClick={(event) => { event.stopPropagation(); image.retry(); }}>Повторить</button>
@@ -36,7 +48,7 @@ function DecryptedImage({ mediaUrl, chatId, onOpen }) {
 }
 
 function DecryptedVideoPlayer({ mediaUrl, chatId }) {
-  const { url, loading, error } = useResolvedMedia(mediaUrl, chatId, 'video/webm');
+  const { url, loading, error, retry } = useRetryableAttachment(mediaUrl, chatId, 'video/webm');
   if (loading) {
     return (
       <div className="bubble-media-loading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '120px', background: 'rgba(0,0,0,0.1)', borderRadius: '8px' }}>
@@ -44,12 +56,12 @@ function DecryptedVideoPlayer({ mediaUrl, chatId }) {
       </div>
     );
   }
-  if (error || !url) return <AttachmentUnavailable />;
+  if (error || !url) return <AttachmentUnavailable retry={retry} />;
   return <VideoMessagePlayer videoUrl={url} />;
 }
 
 function DecryptedRegularVideoPlayer({ mediaUrl, chatId, onOpen }) {
-  const { url, loading, error } = useResolvedMedia(mediaUrl, chatId, 'video/mp4');
+  const { url, loading, error, retry } = useRetryableAttachment(mediaUrl, chatId, 'video/mp4');
   if (loading) {
     return (
       <div className="bubble-media-loading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '160px', background: 'rgba(0,0,0,0.1)', borderRadius: '12px' }}>
@@ -57,12 +69,12 @@ function DecryptedRegularVideoPlayer({ mediaUrl, chatId, onOpen }) {
       </div>
     );
   }
-  if (error || !url) return <AttachmentUnavailable />;
+  if (error || !url) return <AttachmentUnavailable retry={retry} />;
   return <RegularVideoPlayer videoUrl={url} onOpen={onOpen} />;
 }
 
 function DecryptedVoicePlayer({ mediaUrl, chatId, duration }) {
-  const { url, loading, error } = useResolvedMedia(mediaUrl, chatId, 'audio/webm');
+  const { url, loading, error, retry } = useRetryableAttachment(mediaUrl, chatId, 'audio/webm');
   if (loading) {
     return (
       <div className="voice-player-bubble-loading" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px', background: 'rgba(255,255,255,0.05)', borderRadius: '16px' }}>
@@ -71,12 +83,12 @@ function DecryptedVoicePlayer({ mediaUrl, chatId, duration }) {
       </div>
     );
   }
-  if (error || !url) return <AttachmentUnavailable compact />;
+  if (error || !url) return <AttachmentUnavailable compact retry={retry} />;
   return <VoiceMessagePlayer audioUrl={url} duration={duration} />;
 }
 
 function DecryptedSticker({ mediaUrl, chatId }) {
-  const { url, loading, error } = useResolvedMedia(mediaUrl, chatId);
+  const { url, loading, error, retry } = useRetryableAttachment(mediaUrl, chatId);
   if (loading) {
     return (
       <div
@@ -85,7 +97,7 @@ function DecryptedSticker({ mediaUrl, chatId }) {
       />
     );
   }
-  if (error || !url) return <AttachmentUnavailable />;
+  if (error || !url) return <AttachmentUnavailable retry={retry} />;
   return <StickerMessage mediaUrl={url} sourceUrl={mediaUrl} />;
 }
 

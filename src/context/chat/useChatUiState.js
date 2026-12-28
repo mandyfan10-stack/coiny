@@ -154,6 +154,14 @@ export function useChatUiState(currentUser) {
         return true;
       }
 
+      // Dismiss the search layer without leaving the conversation or losing
+      // the underlying chat-list search. The normal close action restores focus.
+      const searchClose = document.querySelector('.chat-area .chat-search-close-btn');
+      if (searchClose instanceof HTMLElement) {
+        searchClose.click();
+        return true;
+      }
+
       // 6. Return from active chat to chat list
       if (activeChatId) {
         triggerHaptic(10);

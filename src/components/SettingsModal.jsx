@@ -130,7 +130,11 @@ export default function SettingsModal() {
   useEffect(() => {
     let firstFrame;
     let enterFrame;
-    if (isSettingsOpen) {
+    if (isSettingsOpen && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      // No entry animation to stage. A throttled renderer must not keep an
+      // already open dialog hidden from the keyboard or assistive technology.
+      setIsVisible(true);
+    } else if (isSettingsOpen) {
       firstFrame = window.requestAnimationFrame(() => {
         enterFrame = window.requestAnimationFrame(() => setIsVisible(true));
       });
@@ -149,6 +153,7 @@ export default function SettingsModal() {
     if (!isSettingsOpen || !isVisible || discardPrompt || didSetInitialFocusRef.current) return undefined;
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     let focusFrame;
+    let focusTimer;
     const focusWhenVisible = () => {
       const button = closeButtonRef.current;
       if (!button) return;
@@ -159,9 +164,12 @@ export default function SettingsModal() {
         button.focus({ preventScroll: true });
         didSetInitialFocusRef.current = document.activeElement === button;
       }
-      if (!didSetInitialFocusRef.current) focusFrame = window.requestAnimationFrame(focusWhenVisible);
+      if (!didSetInitialFocusRef.current) {
+        if (reduceMotion) focusTimer = window.setTimeout(focusWhenVisible, 50);
+        else focusFrame = window.requestAnimationFrame(focusWhenVisible);
+      }
     };
-    const focusTimer = window.setTimeout(focusWhenVisible, reduceMotion ? 0 : 260);
+    focusTimer = window.setTimeout(focusWhenVisible, reduceMotion ? 0 : 260);
     return () => {
       window.clearTimeout(focusTimer);
       window.cancelAnimationFrame(focusFrame);

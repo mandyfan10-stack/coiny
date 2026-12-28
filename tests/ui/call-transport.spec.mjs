@@ -94,6 +94,58 @@ test('accepting on one device stops ringing on the other and starts media negoti
   expect((await snapshot(page)).captures.flat()).toEqual(['live', 'live']);
 });
 
+for (const group of [false, true]) {
+  test(`declining a ${group ? 'group' : 'personal'} invitation stops ringing on both devices of the same account`, async ({ page }) => {
+    await open(page, `?second=1${group ? '&group=1' : ''}`);
+    await page.getByRole('button', { name: 'Start A', exact: true }).click();
+    await expect(page.getByTestId('status-B')).toHaveText('incoming');
+    await expect(page.getByTestId('status-B2')).toHaveText('incoming');
+    await page.getByRole('button', { name: 'Reject B', exact: true }).click();
+    await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+    await expect(page.getByTestId('status-B2')).toHaveText(/ended|idle/);
+    if (group) {
+      // The decision is for B's account, not for the remaining invitees.
+      await expect(page.getByTestId('status-C')).toHaveText('incoming');
+      await expect(page.getByTestId('status-A')).toHaveText('connected');
+    } else await expect(page.getByTestId('status-A')).toHaveText(/ended|idle/);
+  });
+}
+
+test('a late same-account decline does not end a call already accepted on another device', async ({ page, browserName }) => {
+  await open(page, '?second=1&encrypted=1');
+  await page.getByRole('button', { name: 'Start A', exact: true }).click();
+  await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  await expect(page.getByTestId('status-B2')).toHaveText('incoming');
+  const acceptedId = await page.evaluate(() => window.__callTransportTest.apis.B2.callState.callId);
+  // Delay only the actual decline at the fixture's delivery boundary; no
+  // fabricated call IDs or stale test callbacks are sent to the provider.
+  await page.evaluate(() => {
+    const control = window.__callTransportTest;
+    control.heldDeclines = [];
+    for (const channel of control.channels) {
+      for (const listener of channel.listeners.filter(item => item.event === 'call-rejected')) {
+        const deliver = listener.callback;
+        listener.callback = message => control.heldDeclines.push(() => deliver(message));
+      }
+    }
+  });
+  await page.getByRole('button', { name: 'Reject B', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.heldDeclines.length)).toBe(2);
+  await page.getByRole('button', { name: 'Accept B2', exact: true }).click();
+  await expect(page.getByTestId('status-B2')).toHaveText('connected');
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.events.some(event => event.type === 'answer'))).toBe(true);
+  await page.evaluate(() => Promise.all(window.__callTransportTest.heldDeclines.splice(0).map(deliver => deliver())));
+  // Headless WPE can exchange SDP without exposing a host ICE candidate.
+  // Check accepted call identity and live mics on both engines; separately
+  // require advancing bidirectional loopback RTP where the fixture supports it.
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+  expect((await snapshot(page)).captures.flat()).toEqual(['live', 'live']);
+  await expect(page.getByTestId('status-A')).toHaveText('connected');
+  await expect(page.getByTestId('status-B2')).toHaveText('connected');
+  expect(await page.evaluate(() => ['A', 'B2'].map(id => window.__callTransportTest.apis[id].callState.callId)))
+    .toEqual([acceptedId, acceptedId]);
+});
+
 test('declining microphone access ends the call for both sides with an explanation', async ({ page }) => {
   await open(page);
   await page.evaluate(() => { window.__callTransportTest.rejectNextAudio = true; });

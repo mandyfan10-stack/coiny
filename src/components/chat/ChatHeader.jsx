@@ -16,6 +16,7 @@ export default function ChatHeader({
   isInfoOpen,
   setIsInfoOpen,
   setActiveChatId,
+  searchTriggerRef,
   isSearchOpen = false,
   onToggleSearch
 }) {
@@ -65,6 +66,7 @@ export default function ChatHeader({
       </div>
       <div className="chat-header-actions" onClick={(e) => e.stopPropagation()}>
         <IconButton
+          ref={searchTriggerRef}
           label="Поиск в чате"
           active={isSearchOpen}
           className={`chat-header-btn ${isSearchOpen ? 'active' : ''}`}

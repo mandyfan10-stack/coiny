@@ -168,6 +168,9 @@ export function useCallSignaling({
 
     if (!dataService.isLive() || !currentUserId) return;
 
+    const isAcceptingHere = (chatId, callId) => pendingSignalingMessagesRef.current.get(chatId)?.some(item =>
+      item.event === 'call-accepted' && item.payload.callId === callId && acceptedIsCurrent(chatId, item.payload));
+
     const channels = chatsRef.current.map((chat) => {
       const signalingChannel = secureCallChannel(
         supabase.channel(`call:chat:${chat.id}`, { config: { private: true, broadcast: { ack: true } } }),
@@ -255,8 +258,7 @@ export function useCallSignaling({
               || !chatRecord.members.some(member => member.id === targetId)) return;
             endedInvitationsRef.current.set(callId, Date.now() + 60_000);
             if (active?.status === 'incoming' && active.chatId === chat.id && active.callId === callId
-              && active.otherUserId === targetId && !pendingSignalingMessagesRef.current.get(chat.id)?.some(item =>
-                item.event === 'call-accepted' && item.payload.callId === callId && acceptedIsCurrent(chat.id, item.payload))) {
+              && active.otherUserId === targetId && !isAcceptingHere(chat.id, callId)) {
               onRemoteEndRef.current?.({ callId });
             }
             return;
@@ -280,7 +282,7 @@ export function useCallSignaling({
           if (!member || payload.senderId === currentUserId) return;
           const pending = pendingSignalingMessagesRef.current.get(chat.id) || [];
           const active = callStateRef.current;
-          const isAcceptingHere = pending.some(item => item.event === 'call-accepted'
+          const hasPendingAcceptance = pending.some(item => item.event === 'call-accepted'
             && item.payload.callId === payload.callId
             && (!item.payload.targetId || item.payload.targetId === payload.senderId));
           for (const item of pending) {
@@ -288,7 +290,7 @@ export function useCallSignaling({
               && (!item.payload.targetId || item.payload.targetId === payload.senderId)) item.expiresAt = 0;
           }
           if (payload.callId) endedInvitationsRef.current.set(payload.callId, Date.now() + 60_000);
-          if (!isAcceptingHere && payload.callId && active?.status === 'incoming'
+          if (!hasPendingAcceptance && payload.callId && active?.status === 'incoming'
             && active.chatId === chat.id && active.callId === payload.callId
             && active.otherUserId === payload.senderId) onRemoteEndRef.current?.({ callId: payload.callId });
         })
@@ -296,9 +298,19 @@ export function useCallSignaling({
           if (accountRef.current !== currentUserId || !globalSignalingChannelRef.current.includes(signalingChannel)) return;
           const { callId, senderId, callerId, reason } = payload || {};
           const chatRecord = chatsRef.current.find((candidate) => candidate.id === chat.id);
-          if (!callId || !senderId || !chatRecord?.members?.some(member => member.id === senderId)
-            || senderId === currentUserId) return;
+          if (!callId || !senderId || !chatRecord?.members?.some(member => member.id === senderId)) return;
           const active = callStateRef.current;
+          if (senderId === currentUserId) {
+            // Decline is an explicit account decision. Dismiss this invitation
+            // on a second device, but never tear down a call already accepted.
+            if (reason !== 'declined') return;
+            endedInvitationsRef.current.set(callId, Date.now() + 60_000);
+            if (active?.status === 'incoming' && active.chatId === chat.id && active.callId === callId
+              && !isAcceptingHere(chat.id, callId)) {
+              onRemoteEndRef.current?.({ callId });
+            }
+            return;
+          }
           // An invitee's stale ring timeout/decline cannot close an accepted
           // call. The original caller's explicit expiry is different: our
           // acceptance may never have reached them, even though we started media.
