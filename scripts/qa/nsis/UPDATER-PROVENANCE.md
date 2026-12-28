@@ -85,3 +85,58 @@ Windows rehearsal. Passing it on extracted files is not evidence that an install
 or upgrade ran. It does not cover elevation, signing trust, or future updater
 behavior. A replacement or signed helper requires an independently reviewed
 expected identity and native tests; do not make a failing file check optional.
+
+## Candidate decision: rehearse the real manual update path before replacing the helper
+
+The old release **contains** a helper. That is not evidence that the shipped
+app **calls** it. We extracted only data from the digest-pinned public
+v1.20.97 setup. Its `resources/app.asar` is 55,355,796 bytes, SHA-256
+`975e1ccb79e684c68409eeda8ccd1f77f1d4091e748c97b6cd70e7211c29b0ca`.
+Of 5,051 entries, 2,594 JavaScript/JSON/HTML files contain no literal
+reference to electron-updater, Electron autoUpdater, the helper, or the update
+YAML. This is a static observation, not proof about arbitrary native code.
+The more important **positive** evidence is the shipped renderer: it polls the
+GitHub latest release endpoint and uses its `html_url` for the
+«Скачать обновление» link. Its verified main entry point handles the new window
+by opening an external HTTPS link, not by starting an installer. The packaged
+main matches [the tag's source](https://github.com/mandyfan10-stack/coiny/blob/v1.20.97/electron-main.cjs)
+after CRLF normalization. The five assets actually listed on the
+[public release](https://github.com/mandyfan10-stack/coiny/releases/tag/v1.20.97)
+were the EXE, APK, their SHA-256 files and an unsigned-build warning; there
+was no latest.yml or blockmap feed. The embedded renderer uses the *old repo
+name*, coingram-chat. On 28 December 2026 its GitHub REST endpoint redirected
+(301) to repository ID 1289100197 and returned (200) Coiny's v1.20.97 release.
+Keep that alias working for old clients; new clients use the canonical name.
+No app, installer or helper from that release was run for these observations.
+
+Check the two inputs offline (archive extraction only, using a current
+archive reader). Follow the initial installer hash check in RELEASE-CANDIDATE.md,
+extract only the inner `$PLUGINSDIR/app-64.7z` and then `resources/app.asar`.
+The second input is the already-pinned `app-builder-lib-26.18.0.tgz`:
+
+    node scripts/qa/nsis/verify-manual-update-evidence.mjs /scratch/resources/app.asar /scratch/app-builder-lib-26.18.0.tgz
+
+The same check reads all 20 NSIS source templates in the npm archive.
+None references the helper or app-update.yml. Positive call paths matter:
+multi-user install mode invokes the NSIS UAC plugin, and installUtil starts the
+registered old uninstaller with KEEP_APP_DATA. The [builder's option](https://unpkg.com/app-builder-lib@26.18.0/out/targets/nsis/nsisOptions.d.ts)
+documents the helper for **electron-updater** with per-machine installs;
+[its implementation](https://unpkg.com/app-builder-lib@26.18.0/out/targets/nsis/nsisUtil.js)
+honors packElevateHelper:false unless perMachine:true. Coiny uses an assisted
+scope selector, not forced perMachine:true. This concerns the *app's* updater
+helper; it is **not** a reason to remove NSIS UAC or change install scope.
+
+**Proposed separate experiment, not clearance:** preserve the baseline exact
+legacy-helper rehearsal. Build a *separate* future candidate for the explicit
+manual-update contract: omit the legacy helper, preserve the update metadata
+and installer cache, require exact expected payload/absence of the helper, and
+do not distribute an unknown executable. Prove the old installer and new
+candidate in isolated desktop Windows for both scopes, including standard-user
+launch, a normal UAC prompt with an administrator for all-users, custom path,
+registered uninstaller, profile/shortcuts and app restart. Exercise the update
+dialog through a synthetic release response in loopback and verify that it
+opens the release page for a manual setup. Verify the signed path separately.
+If a supported external deployment or in-app updater depends on the helper,
+the omission path is unsuitable; a vetted replacement remains necessary.
+No release workflow, historical hash gate, production promotion flag or
+signing check has been changed by this analysis.
