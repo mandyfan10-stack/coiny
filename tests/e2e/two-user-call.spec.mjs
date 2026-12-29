@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { loadE2eAccounts, loginAndUnlock, openPersonalChat } from './helpers.mjs';
+import { prepareCallStart } from './call-entry.mjs';
 import { observeCallSignaling, saveCallDiagnostics } from './call-diagnostics.mjs';
 
 const qa = loadE2eAccounts();
@@ -91,13 +92,18 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
     page.on('pageerror', (error) => pageErrors.push(`${label}: ${error.message}`));
   }
 
+  let phase = 'sender-login';
   try {
     await loginAndUnlock(firstPage, qa.first);
+    phase = 'recipient-login';
     await loginAndUnlock(secondPage, qa.second);
 
+    phase = 'open-chat';
     await openPersonalChat(firstPage, qa.second.username);
-    await firstPage.locator('.chat-header-btn[title="Информация"]').click();
+    phase = 'open-call-action';
+    const start = await prepareCallStart(firstPage);
     if (delayedRecipient) {
+      phase = 'hold-recipient';
       // Login can finish before the recipient mounts its invitation channels.
       // Start only after a real channel join is held by the transport fixture.
       await expect.poll(() => heldJoins.length, {
@@ -105,8 +111,10 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
         message: 'recipient invitation channel joins must be held before initiating the call',
       }).toBeGreaterThan(0);
     }
-    await firstPage.getByTestId('start-call').or(firstPage.locator('.info-action-btn[title="Звонок"], .quick-action-item[title="Звонок"]')).click({ timeout: 15_000 });
+    phase = 'start-call';
+    await start.click({ timeout: 15_000 });
     if (delayedRecipient) {
+      phase = 'release-recipient';
       expect(heldJoins.length, 'recipient invitation channels must actually be delayed').toBeGreaterThan(0);
       await expect(secondPage.locator('.call-accept')).toBeHidden();
       await secondPage.waitForTimeout(4_500);
@@ -114,15 +122,19 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
       heldJoins.splice(0).forEach((send) => send());
     }
 
+    phase = 'incoming';
     const accept = secondPage.locator('.call-accept[title="Ответить на звонок"]');
     await expect(accept).toBeVisible({ timeout: 30_000 });
+    phase = 'accept';
     await accept.click();
 
+    phase = 'connected';
     // Connected UI: duration timer (MM:SS or H:MM:SS)
     const connectedTimer = /^(\d{1,2}:)?\d{2}:\d{2}$/;
     await expect(firstPage.locator('.call-status-subtitle')).toHaveText(connectedTimer, { timeout: 45_000 });
     await expect(secondPage.locator('.call-status-subtitle')).toHaveText(connectedTimer, { timeout: 45_000 });
 
+    phase = 'receive-rtp';
     // Both participants must actually send and receive RTP. An SDP track or
     // connected UI alone cannot prove a working two-way audio path.
     await expect
@@ -131,6 +143,7 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
         return peers.every(peer => peer.connected && peer.received > 0 && peer.sent > 0);
       }, { timeout: 30_000, message: 'expected bidirectional native audio RTP at both participants' })
       .toBe(true);
+    phase = 'advance-rtp';
     const before = await Promise.all([audioCounters(firstPage), audioCounters(secondPage)]);
     await expect.poll(async () => {
       const peers = await Promise.all([audioCounters(firstPage), audioCounters(secondPage)]);
@@ -142,6 +155,7 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
       peer: index ? 'B' : 'A', ms: Date.now() - startedAt, kind: 'audio-rtp-advancing',
       receivedDelta: peer.received - before[index].received, sentDelta: peer.sent - before[index].sent
     }));
+    phase = 'quality';
     await firstPage.locator('.call-quality summary').click();
     await expect(firstPage.locator('.call-quality')).toContainText('Пинг (RTT)');
 
@@ -149,10 +163,12 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
     await expect(firstPage.locator('.call-overlay-wrapper.active')).toBeVisible();
     await expect(secondPage.locator('.call-overlay-wrapper.active')).toBeVisible();
 
+    phase = 'hangup';
     await firstPage.locator('.call-hangup[title="Завершить звонок"]').click();
     await expect(secondPage.locator('.call-overlay-wrapper.active')).toBeHidden({ timeout: 15_000 });
     await expect(firstPage.locator('.call-overlay-wrapper.active')).toBeHidden({ timeout: 15_000 });
 
+    phase = 'cleanup';
     // Remote audio elements cleaned up after hangup
     await expect
       .poll(async () => (await countRemoteAudioFeeds(firstPage)) + (await countRemoteAudioFeeds(secondPage)), {
@@ -161,8 +177,9 @@ test(`two users establish and finish a WebRTC audio call with remote media${dela
       .toBe(0);
 
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+    phase = 'complete';
   } finally {
-    await saveCallDiagnostics(testInfo, diagnostics);
+    await saveCallDiagnostics(testInfo, diagnostics, phase);
     await Promise.all([firstContext.close(), secondContext.close()]);
   }
 });

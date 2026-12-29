@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { callFrameMilestone } from './e2e/call-diagnostics.mjs';
+import { callFrameMilestone, callMilestoneReport } from './e2e/call-diagnostics.mjs';
 
 test('call diagnostics retain only allowlisted JSON protocol fields', () => {
   const secretPayload = { access_token: 'token-secret', callerId: 'private-user', text: 'private-message' };
@@ -21,4 +21,9 @@ test('call diagnostics decode binary broadcast headers without retaining payload
     assert.deepEqual(callFrameMilestone(frame), { kind: 'incoming-call', channel: 'invitation' });
     assert.doesNotMatch(JSON.stringify(callFrameMilestone(frame)), /private|secret|token|caller|text/);
   }
+});
+
+test('in-body call report records an allowlisted phase, not a premature final outcome', () => {
+  assert.deepEqual(callMilestoneReport([], 'open-call-action'), { events: [], phase: 'open-call-action' });
+  assert.deepEqual(callMilestoneReport([], 'unexpected free text'), { events: [], phase: 'unknown' });
 });

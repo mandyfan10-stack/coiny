@@ -520,13 +520,17 @@ test('ID-only realtime deletion removes an unloaded legacy row for this owner on
   window.__messageOperations.enableRealtime(null);
  });
  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
- await page.evaluate(() => window.__messageOperations.emit('messages', 'DELETE', { id: 'legacy-unloaded' }));
- await expect.poll(() => page.evaluate(async () => {
+ const readIds = () => page.evaluate(async () => {
   const cache = await import('/src/utils/indexedDbHelper.js');
   const result = await Promise.all(['self', 'self-other', 'self:other'].map(user => cache.getCachedMessages('target', user)));
   result.push(await cache.getCachedMessagesForChat('another', 'another-user'));
   return result.map(rows => rows.map(row => row.id));
- })).toEqual([['legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded', 'legacy-keep'], ['legacy-unloaded']]);
+ });
+ // Both legacy rows share the same timestamp: history breaks the tie by ID, not insertion order.
+ const both = ['legacy-keep', 'legacy-unloaded'];
+ await expect.poll(readIds).toEqual([both, both, both, ['legacy-unloaded']]);
+ await page.evaluate(() => window.__messageOperations.emit('messages', 'DELETE', { id: 'legacy-unloaded' }));
+ await expect.poll(readIds).toEqual([['legacy-keep'], both, both, ['legacy-unloaded']]);
 });
 
 async function revisitSource(page) {

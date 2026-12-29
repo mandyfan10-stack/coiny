@@ -1,3 +1,4 @@
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 
 // A successful release must attest the named live cases, not simply discover
@@ -16,6 +17,30 @@ export function verifyLiveSuite(cases) {
     && cases.every(t => t.expectedStatus === 'passed' && t.results.at(-1)?.status === 'passed');
 }
 
+// A bounded, fixed-schema failure artifact allows inspection without opening
+// job logs. Never serialize TestCase/TestResult objects, error strings or paths.
+const safeStatuses = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
+const safeStatus = value => safeStatuses.has(value) ? value : 'unknown';
+const caseIds = ['call', 'call-delayed-subscription', 'read-receipt', 'reaction-layout'];
+export function failureSummary(cases, runStatus) {
+  return {
+    version: 1,
+    run: safeStatus(runStatus),
+    cases: requiredCases.map(([file, title], index) => {
+      const entries = cases.filter(entry => matches(entry, file, title));
+      const entry = entries.length === 1 ? entries[0] : null;
+      return {
+        id: caseIds[index],
+        discovery: entry ? 'found' : entries.length ? 'duplicate' : 'missing',
+        expected: entry ? safeStatus(entry.expectedStatus) : null,
+        // The workflow currently runs at most twice. Preserve the final result
+        // even if the retry policy changes, without serializing arbitrary data.
+        attempts: entry ? entry.results.slice(-4).map(r => safeStatus(r.status)) : [],
+      };
+    }),
+  };
+}
+
 export default class LiveQaReporter {
   printsToStdio() { return true; }
   onBegin(_config, suite) { this.suite = suite; }
@@ -27,6 +52,15 @@ export default class LiveQaReporter {
   onEnd(result) {
     const cases = this.suite?.allTests() ?? [];
     if (result.status === 'passed' && verifyLiveSuite(cases)) return;
+    if (process.env.COINY_SAFE_QA_SUMMARY === 'true') {
+      // Only enabled for the isolated CI job. The fixed destination is the
+      // sole additional artifact path, not a glob of the test output folder.
+      const dir = 'test-results/live-qa-summary';
+      const path = dir + '/outcomes.json';
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path + '.tmp', JSON.stringify(failureSummary(cases, result.status)), { mode: 0o600 });
+      renameSync(path + '.tmp', path);
+    }
     console.error('Live QA incomplete: each mandatory case must actually pass.');
     return { status: result.status === 'passed' ? 'failed' : result.status };
   }

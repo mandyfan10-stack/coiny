@@ -58,10 +58,22 @@ export function observeCallSignaling(page, label, diagnostics, startedAt) {
   });
 }
 
-export async function saveCallDiagnostics(testInfo, diagnostics) {
+const phases = new Set([
+  'opening-pages', 'sender-login', 'recipient-login', 'open-chat', 'open-call-action',
+  'hold-recipient', 'start-call', 'release-recipient', 'incoming', 'accept',
+  'connected', 'receive-rtp', 'advance-rtp', 'quality', 'hangup', 'cleanup', 'complete',
+]);
+
+// Called in the test body's finally block, before Playwright has finalized
+// the result. The reporter, not this milestone, owns pass/fail.
+export function callMilestoneReport(events, phase) {
+  return { phase: phases.has(phase) ? phase : 'unknown', events };
+}
+
+export async function saveCallDiagnostics(testInfo, diagnostics, phase) {
   await mkdir('test-results/call-diagnostics', { recursive: true });
   const scenario = testInfo.title.includes('delayed recipient') ? 'delayed' : 'normal';
   const path = `test-results/call-diagnostics/signaling-${scenario}-${testInfo.project.name}-${testInfo.retry}.json`;
-  await writeFile(path, JSON.stringify({ status: testInfo.status, events: diagnostics }, null, 2));
+  await writeFile(path, JSON.stringify(callMilestoneReport(diagnostics, phase), null, 2));
   await testInfo.attach('Call signaling milestones', { path, contentType: 'application/json' });
 }
