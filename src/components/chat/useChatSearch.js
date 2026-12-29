@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { clampMatchIndex, cycleMatchIndex, findMessageMatches, isFindShortcut } from './chatAreaModel.ts';
 
 /**
@@ -7,6 +7,7 @@ import { clampMatchIndex, cycleMatchIndex, findMessageMatches, isFindShortcut } 
  */
 export default function useChatSearch({ activeChat, scrollToMessage }) {
   const activeChatId = activeChat?.id;
+  const triggerRef = useRef(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
@@ -28,6 +29,11 @@ export default function useChatSearch({ activeChat, scrollToMessage }) {
   }, []);
 
   useEffect(() => { resetSearch(); }, [activeChatId, resetSearch]);
+
+  const closeSearch = useCallback(() => {
+    resetSearch();
+    triggerRef.current?.focus({ preventScroll: true });
+  }, [resetSearch]);
 
   const goToMatch = useCallback((step) => {
     if (matchedMessages.length === 0) return;
@@ -63,19 +69,27 @@ export default function useChatSearch({ activeChat, scrollToMessage }) {
 
   useEffect(() => {
     const handleGlobalKeyDown = (event) => {
-      if (isFindShortcut(event)) {
+      const find = isFindShortcut(event);
+      if ((!find && (event.key !== 'Escape' || !isSearchOpen)) || event.defaultPrevented || event.isComposing) return;
+      // These shortcuts belong to the chat, not a foreground dialog. Some
+      // dialogs defer initial focus and some stay mounted (inert) on exit.
+      const modalOpen = [...document.querySelectorAll('[aria-modal="true"]')].some(dialog =>
+        !dialog.closest('[hidden], [inert], [aria-hidden="true"]') && dialog.getClientRects().length &&
+        window.getComputedStyle(dialog).visibility === 'visible');
+      if (modalOpen) return;
+      if (find) {
         if (activeChatId) {
           event.preventDefault();
           setIsSearchOpen(true);
         }
-      } else if (event.key === 'Escape' && isSearchOpen) {
+      } else {
         event.preventDefault();
-        resetSearch();
+        closeSearch();
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [activeChatId, isSearchOpen, resetSearch]);
+  }, [activeChatId, isSearchOpen, closeSearch]);
 
   const currentMatchId = isSearchOpen ? matchedMessages[currentMatchIndex]?.id ?? null : null;
 
@@ -88,7 +102,8 @@ export default function useChatSearch({ activeChat, scrollToMessage }) {
     handleSearchChange,
     handleNextMatch,
     handlePrevMatch,
-    handleCloseSearch: resetSearch,
+    triggerRef,
+    handleCloseSearch: closeSearch,
     handleToggleSearch,
   };
 }

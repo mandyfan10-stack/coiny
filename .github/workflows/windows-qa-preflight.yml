@@ -130,3 +130,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Manual QA payload bytes or absence invariant failed' }
           node scripts/verify-electron-fuses.mjs (Join-Path $readback 'Coiny.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Manual QA readback fuse check failed' }
+
+      - name: Preflight the manual transition against the pinned baseline (read-only, no execution)
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'coiny-native-qa'
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/qa/windows-upgrade.ps1').Path,[ref]$null,[ref]$parseErrors)
+          if ($parseErrors.Count) { throw 'Offline VM rehearsal script did not parse' }
+          node scripts/qa/windows-upgrade.mjs --check-installed-manual-no-helper-qa (Join-Path $base 'manual-readback') $version
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted manual QA resource or ASAR gate failed' }
+          $name = "Coiny-QA-Manual-NoHelper-$version.exe"
+          $candidate = Join-Path (Join-Path $base 'manual-out') $name
+          $line = (Get-Content -Raw -LiteralPath "$candidate.sha256").Trim()
+          if ($line -cnotmatch ('^([0-9a-f]{64})  ' + [regex]::Escape($name) + '$')) { throw 'Invalid manual candidate digest' }
+          $digest = $Matches[1]
+          $signature = Get-AuthenticodeSignature -LiteralPath $candidate
+          if ($signature.Status -ne 'NotSigned' -or $null -ne $signature.SignerCertificate) { throw 'Manual QA candidate is not unsigned' }
+          foreach ($scope in @('currentuser','allusers')) {
+            node scripts/qa/windows-upgrade.mjs --check-files (Join-Path $base 'historical.exe') $candidate $digest $version $scope
+            if ($LASTEXITCODE -ne 0) { throw "Manual candidate file preflight failed for $scope" }
+          }

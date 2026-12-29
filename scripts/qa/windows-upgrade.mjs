@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { checkLegacyUpdater } from './nsis/legacy-updater.mjs';
+import { checkLegacyUpdater, checkManualUpdate } from './nsis/legacy-updater.mjs';
 
 export const legacy = Object.freeze({ version: '1.20.97', bytes: 119395909,
   sha256: '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054',
@@ -60,9 +60,20 @@ export async function assertInstallDirectoryClear(directory, {attempts = 100, de
 }
 
 export async function main([mode, baseline, next, candidateSha, version, scope, ...rest]) {
-  // Current offline fixture expects the byte-identical unsigned 1.20.97 helper.
-  // Never infer its identity from the installed tree, and never execute it here.
-  // A future intentionally signed/changed helper needs its own reviewed contract.
+  // Distinct command: never treat a missing helper as an implicit manual transition.
+  if (mode === '--check-installed-manual-no-helper-qa') {
+    if (!baseline || !next || candidateSha !== undefined) throw Error('Expected installed payload directory and candidate version');
+    await checkManualUpdate(baseline);
+    const resources = path.join(baseline, 'resources');
+    const names = (await readdir(resources)).sort();
+    if (names.length !== 2 || names[0] !== 'app-update.yml' || names[1] !== 'app.asar') throw Error('Unexpected installed manual QA resources');
+    const asar = path.join(resources, 'app.asar');
+    if (!(await lstat(asar)).isFile()) throw Error('Expected installed ASAR file');
+    await verifyAsar(asar, next);
+    const { inspectManualUpdateAsar } = await import('../../tools/windows-payload-lab/verify-manual-qa.mjs');
+    inspectManualUpdateAsar(asar);
+    return;
+  }
   if (mode === '--check-installed-updater') {
     if (!baseline || next !== undefined) throw Error('Expected only the installed payload directory');
     await checkLegacyUpdater(baseline, false);
@@ -70,13 +81,14 @@ export async function main([mode, baseline, next, candidateSha, version, scope, 
   }
   if (mode === '--check-install-removed' && baseline && !next) { await assertInstallDirectoryClear(baseline); return; }
   if (mode === '--check-asar' && next && !candidateSha) { await verifyAsar(baseline, next); return; }
-  if (!['--check-files','--run'].includes(mode) || !scope || rest.length) throw Error('Usage: windows-upgrade.mjs --check-files|--run OLD.exe NEXT.exe EXPECTED_NEXT_SHA256 NEXT_VERSION currentuser|allusers');
+  if (!['--check-files','--run','--run-manual-no-helper-qa'].includes(mode) || !scope || rest.length) throw Error('Usage: windows-upgrade.mjs --check-files|--run|--run-manual-no-helper-qa OLD.exe NEXT.exe EXPECTED_NEXT_SHA256 NEXT_VERSION currentuser|allusers');
   const oldFile = path.resolve(baseline), nextFile = path.resolve(next);
   validateInputs({old:await inspectPE(oldFile), candidate:await inspectPE(nextFile), candidateSha, version, scope});
   if (mode === '--check-files') { console.log('Installer bytes verified. No installation or compatibility test was performed.'); return; }
   if (process.platform !== 'win32' || process.env.COINY_DISPOSABLE_QA !== 'fresh-offline-windows-vm') throw Error('Run only in an explicitly disposable offline Windows VM');
   const script = fileURLToPath(new URL('./windows-upgrade.ps1',import.meta.url));
   const args = ['-NoProfile','-NonInteractive','-File',script,'-OldSetup',oldFile,'-NewSetup',nextFile,'-CandidateSha',candidateSha,'-Version',version,'-Scope',scope];
+  if (mode === '--run-manual-no-helper-qa') args.push('-ManualNoHelperQA');
   const p = spawnSync('powershell.exe',args,{stdio:'inherit',timeout:600000,windowsHide:false});
   if (p.error || p.status !== 0) throw Error('Windows upgrade rehearsal failed; discard VM and investigate');
 }

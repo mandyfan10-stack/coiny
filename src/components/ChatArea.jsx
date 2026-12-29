@@ -452,6 +452,7 @@ export default function ChatArea() {
         isInfoOpen={isInfoOpen}
         setIsInfoOpen={setIsInfoOpen}
         setActiveChatId={setActiveChatId}
+        searchTriggerRef={search.triggerRef}
         isSearchOpen={search.isSearchOpen}
         onToggleSearch={search.handleToggleSearch}
       />}

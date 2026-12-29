@@ -70,3 +70,55 @@ test('native rehearsal is offline-only, checks the installed EXE and leaves rele
   assert.match(ps,/Run-Installer \$uninstaller/);assert.match(ps,/--check-install-removed \$dir/);assert.doesNotMatch(ps,/Invoke-Expression|Remove-Item|--delete-app-data/i);
   const wf=await readFile(new URL('../.github/workflows/release.yml',import.meta.url),'utf8');assert.doesNotMatch(wf,/scripts\/qa\/windows-upgrade/);
 });
+
+test('installed manual QA mode requires the intended new app AND config without a leftover helper', async t => {
+  const d = await mkdtemp(path.join(tmpdir(), 'coiny-manual-transition-'));
+  t.after(() => rm(d, { recursive: true, force: true }));
+  const r = path.join(d, 'resources'), src = path.join(d, 'input');
+  await mkdir(r); await mkdir(path.join(src, 'dist', 'assets'), {recursive:true});
+  await writeFile(path.join(src, 'package.json'), JSON.stringify({name:'coingram-chat',version:'1.20.98',main:'electron-main.cjs'}));
+  await writeFile(path.join(src, 'electron-main.cjs'), 'setWindowOpenHandler();shell.openExternal(url)');
+  await writeFile(path.join(src, 'dist', 'index.html'), '<script type="module" src="./assets/index.js"></script>');
+  const renderer = path.join(src, 'dist', 'assets', 'index.js');
+  const manual = () => main(['--check-installed-manual-no-helper-qa', d, '1.20.98']);
+  const asar = path.join(r, 'app.asar');
+  await writeFile(renderer, 'https://api.github.com/repos/mandyfan10-stack/coiny/releases/latest .html_url href:O(e.downloadUrl) Скачать обновление');
+  await createPackage(src, asar);
+  const c = path.join(r,'app-update.yml');
+  const config = 'owner: mandyfan10-stack\nrepo: coiny\nprovider: github\nupdaterCacheDirName: coingram-chat-updater\n';
+  await writeFile(c, config);
+  await manual();
+  // Default historical mode must not detect missing helper and silently change its contract.
+  await assert.rejects(main(['--check-installed-updater', d]), {code:'ENOENT'});
+  await assert.rejects(main(['--check-installed-manual-no-helper-qa',d,'1.20.99']), /version/);
+  const leftover = path.join(r, 'elevate.exe');
+  await writeFile(leftover, 'stale synthetic helper');
+  await assert.rejects(manual(), /omit elevate/);
+  assert.equal(await readFile(leftover,'utf8'), 'stale synthetic helper');
+  await rm(leftover);
+  await mkdir(path.join(r,'old'));
+  await assert.rejects(manual(), /Unexpected installed/);
+  await rm(path.join(r,'old'),{recursive:true});
+  await writeFile(c,'changed');
+  await assert.rejects(manual(), /pin mismatch/);
+  // Archive readers may cache previously inspected paths. Each real check runs
+  // in its own Node process; use an independent payload for this negative case.
+  const next = path.join(d,'next'), nextResources = path.join(next,'resources');
+  await mkdir(nextResources, {recursive:true});
+  await writeFile(path.join(nextResources,'app-update.yml'),config);
+  await writeFile(renderer, '/* missing manual link */');
+  await createPackage(src, path.join(nextResources,'app.asar'));
+  await assert.rejects(main(['--check-installed-manual-no-helper-qa',next,'1.20.98']), /Manual release link/);
+});
+
+test('manual QA dispatch is candidate-only and never runs either installer on the CI runner', async () => {
+  const ps = await readFile(new URL('../scripts/qa/windows-upgrade.ps1',import.meta.url), 'utf8');
+  assert.match(ps, /Check-Install '1\.20\.97' \$oldPin \$false/);
+  assert.match(ps, /Check-Install \$Version \$CandidateSha \$ManualNoHelperQA\.IsPresent/);
+  assert.match(ps, /if \(\$manualCandidate\) \{\s*& node[^\n]+--check-installed-manual-no-helper-qa \$dir \$v\s+if \(\$LASTEXITCODE -ne 0\)/);
+  assert(ps.indexOf('Get-AuthenticodeSignature -LiteralPath $NewSetup') < ps.indexOf('Run-Installer $OldSetup'));
+  const workflow = await readFile(new URL('../.github/workflows/windows-qa-preflight.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /--check-installed-manual-no-helper-qa/);
+  assert.match(workflow, /'currentuser','allusers'[\s\S]+--check-files/);
+  assert.doesNotMatch(workflow, /windows-upgrade\.mjs --run/);
+});

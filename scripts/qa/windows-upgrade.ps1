@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$OldSetup, [Parameter(Mandatory)][string]$NewSetup,
       [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$CandidateSha,
       [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
-      [Parameter(Mandatory)][ValidateSet('currentuser','allusers')][string]$Scope)
+      [Parameter(Mandatory)][ValidateSet('currentuser','allusers')][string]$Scope, [switch]$ManualNoHelperQA)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitProcess -or
     $env:COINY_DISPOSABLE_QA -ne 'fresh-offline-windows-vm') { throw 'Disposable x64 Windows VM required.' }
@@ -17,6 +17,10 @@ if (($Scope -eq 'allusers') -ne $admin) { throw 'Use an elevated shell for allus
 $oldPin = '6820794b15e9cecb7d47ac8e52d97e5eaa9e0ec8772b398824fc2d2774736054'
 if ((Get-Item -LiteralPath $OldSetup).Length -ne 119395909 -or (Get-FileHash -LiteralPath $OldSetup).Hash -ne $oldPin -or
     $CandidateSha -eq $oldPin -or (Get-FileHash -LiteralPath $NewSetup).Hash -ne $CandidateSha -or [version]$Version -le [version]'1.20.97') { throw 'Installer identity/version mismatch.' }
+if ($ManualNoHelperQA) {
+    $sign = Get-AuthenticodeSignature -LiteralPath $NewSetup
+    if ($sign.Status -ne 'NotSigned' -or $null -ne $sign.SignerCertificate) { throw 'Expected explicitly unsigned manual QA candidate.' }
+}
 $guid = 'a4e8c80e-80f2-571c-8caf-7e6f8201fead'
 $reg = "Software\$guid"; $arp = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$guid"
 $hives = @('HKCU:', 'HKLM:'); $hive = if ($Scope -eq 'allusers') {'HKLM:'} else {'HKCU:'}
@@ -34,14 +38,17 @@ function Run-Installer($file, $argvLine) {
     $p = Start-Process -FilePath $file -ArgumentList $argvLine -PassThru
     if (-not $p.WaitForExit(150000) -or $p.ExitCode -ne 0) {throw 'Installer timed out or failed; discard VM.'}
 }
-function Check-Install($v, $setupSha) {
+function Check-Install($v, $setupSha, [bool]$manualCandidate) {
     if (-not (Test-Path -LiteralPath $pkg -PathType Leaf) -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing installed payload.' }
     & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-asar $pkg $v
     if ($LASTEXITCODE -ne 0) {throw 'Installed app.asar version/identity verification failed.'}
-    # Both the old install and this unsigned parity fixture must carry the
-    # actual updater resources, not just NSIS's cache of the installer itself.
-    & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-installed-updater $dir
-    if ($LASTEXITCODE -ne 0) {throw 'Installed updater configuration or helper differs from the compatibility fixture.'}
+    if ($manualCandidate) {
+        & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-installed-manual-no-helper-qa $dir $v
+        if ($LASTEXITCODE -ne 0) {throw 'Installed manual QA must match the pinned config, omit the old helper and carry the manual release link.'}
+    } else {
+        & node (Join-Path $PSScriptRoot 'windows-upgrade.mjs') --check-installed-updater $dir
+        if ($LASTEXITCODE -ne 0) {throw 'Installed historical fixture helper or configuration differs.'}
+    }
     if ((Get-ItemPropertyValue -LiteralPath "$hive\$reg" -Name InstallLocation) -ne $dir) {throw 'Custom installation path changed.'}
     $other = if ($hive -eq 'HKCU:') {'HKLM:'} else {'HKCU:'}
     if ((Test-Path -LiteralPath "$other\$reg") -or (Test-Path -LiteralPath "$other\$arp")) {throw 'Wrong or duplicated install scope.'}
@@ -83,12 +90,12 @@ function Launch-Offline {
 }
 # /D is NSIS's unquoted final argument; deliberately contains spaces.
 Run-Installer $OldSetup "/S /$Scope /D=$dir"
-Check-Install '1.20.97' $oldPin; $oldPayload = (Get-FileHash -LiteralPath $pkg).Hash
+Check-Install '1.20.97' $oldPin $false; $oldPayload = (Get-FileHash -LiteralPath $pkg).Hash
 $profile = Launch-Offline; $marker = Join-Path $profile 'coiny-upgrade-qa.txt'; $nonce=[guid]::NewGuid().ToString('N')
 [IO.File]::WriteAllText($marker,$nonce)
 # No /D: discover the already-installed path rather than hiding a migration bug.
 Run-Installer $NewSetup "/S /$Scope"
-Check-Install $Version $CandidateSha
+Check-Install $Version $CandidateSha $ManualNoHelperQA.IsPresent
 if ((Get-FileHash -LiteralPath $pkg).Hash -eq $oldPayload) { throw 'Candidate did not replace the application payload.' }
 & node (Join-Path $PSScriptRoot '..\verify-electron-fuses.mjs') $exe
 if ($LASTEXITCODE -ne 0) {throw 'Installed executable fuse check failed.'}

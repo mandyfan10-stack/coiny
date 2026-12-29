@@ -139,3 +139,35 @@ test('unsafe Lottie is rejected before rendering and a subsequent ordinary stick
   await expect(page.locator('.sticker-animated svg path')).toHaveAttribute('d', /\S/);
   await expect(page.locator('.sticker-fallback')).toHaveCount(0);
 });
+
+for (const kind of ['image', 'video', 'note', 'voice', 'sticker']) {
+  test(`an offline ${kind} bubble can retry the same attachment after reconnect without reopening the chat`, async ({ page }) => {
+    await page.routeWebSocket(/.*/, () => {});
+    await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }));
+    await page.goto(`/tests/ui/media-security-fixture.html?bubble=${kind}`);
+    await expect(page.getByText('Вложение недоступно')).toBeVisible();
+    expect(await page.evaluate(() => window.__mediaSecurity.requests.length)).toBe(0);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
+      window.dispatchEvent(new Event('online'));
+    });
+    const retry = page.getByRole('button', { name: 'Повторить' });
+    await retry.click();
+    await expect.poll(() => page.evaluate(() => window.__mediaSecurity.requests.length)).toBe(1);
+    // A temporary storage error keeps retry available. Only a user click starts another download.
+    await page.evaluate(() => window.__mediaSecurity.complete(0, true));
+    await retry.click();
+    await expect.poll(() => page.evaluate(() => window.__mediaSecurity.requests.length)).toBe(2);
+    await page.evaluate(() => window.__mediaSecurity.complete(1));
+    await expect(page.getByText('Вложение недоступно')).toHaveCount(0);
+    if (kind === 'image' || kind === 'sticker') {
+      const image = page.getByRole('img', { name: kind === 'image' ? 'Изображение' : 'Стикер' });
+      await expect.poll(() => image.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+    } else {
+      const player = page.locator(kind === 'voice' ? 'audio' : 'video');
+      await expect(player).toHaveAttribute('src', /^blob:/);
+    }
+    await expect.poll(() => page.evaluate(() => window.__mediaSecurity.stats().then(s => s.mediaCount))).toBe(1);
+    expect(await page.evaluate(() => window.__mediaSecurity.requests.length)).toBe(2);
+  });
+}
