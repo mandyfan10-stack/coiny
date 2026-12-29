@@ -378,3 +378,29 @@ test('native stop of a screen-only call cannot discard the first explicit camera
   assert.equal(h.pc.senders[0].track, camera.track);
   assert.equal(camera.track.readyState, 'live');
 });
+
+test('a group peer leaving during source replacement cannot roll back the other peers', async t => {
+  const h = setup(t, true);
+  const camera = stream(), display = stream(), held = defer();
+  h.options.localVideoStreamRef.current = camera;
+  for (const pc of Object.values(h.options.pcsRef.current)) pc.addTrack(camera.track);
+  const departing = h.options.pcsRef.current.C;
+  const entered = defer();
+  departing.senders[0].replaceTrack = async () => { entered.resolve(); await held.promise; };
+  const pending = h.render().toggleCallScreenShare();
+  h.display[0].resolve(display);
+  await entered.promise;
+  delete h.options.pcsRef.current.C;
+  // A fresh incarnation of C is distinct from the retiring peer object.
+  const rejoined = peer();
+  h.options.pcsRef.current.C = rejoined;
+  rejoined.addTrack(camera.track);
+  held.reject(new Error('The peer connection closed.'));
+  await pending;
+  assert.equal(h.options.screenStreamRef.current, display);
+  assert.equal(display.track.readyState, 'live');
+  assert.equal(camera.track.readyState, 'ended');
+  assert.equal(h.pc.senders[0].track, display.track);
+  assert.equal(rejoined.senders[0].track, display.track);
+  assert.equal(h.renegotiations, 1);
+});

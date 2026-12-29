@@ -595,3 +595,32 @@ test('Android Back dismisses in-chat search before leaving the conversation', as
   expect(await back(page)).toBe(true);
   await expect(page.locator('.chat-header-title')).toHaveCount(0);
 });
+
+for (const [layout, size] of [
+  ['desktop', { width: 1440, height: 900 }],
+  ['landscape', { width: 844, height: 390 }],
+  ['portrait', { width: 390, height: 844 }]
+]) {
+  test(`story taps use the card edges in ${layout}`, async ({ page, hasTouch }) => {
+    await page.setViewportSize(size);
+    await page.routeWebSocket(/.*/, () => {});
+    await page.route(/^https?:/, route => ['localhost', '127.0.0.1'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+    await ready(page, '?list&surface=story-playback');
+    await page.getByRole('button', { name: 'История Анна' }).first().click();
+    const card = page.getByRole('dialog', { name: 'Просмотр истории' });
+    await card.getByRole('button', { name: 'Пауза', exact: true }).click();
+    await expect(card.locator('.story-caption')).toHaveText('Рабочее место');
+    // Tap the media rather than either arrow button. Centered cards are
+    // narrower than the viewport on desktop and on landscape phones.
+    const rect = await card.boundingBox();
+    const tap = fraction => {
+      const x = Math.round(rect.x + rect.width * fraction);
+      const y = Math.round(rect.y + rect.height * 0.53);
+      return hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    };
+    await tap(0.75);
+    await expect(card.locator('.story-caption')).toHaveText('Вторая история');
+    await tap(0.25);
+    await expect(card.locator('.story-caption')).toHaveText('Рабочее место');
+  });
+}

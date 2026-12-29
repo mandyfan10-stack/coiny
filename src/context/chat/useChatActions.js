@@ -27,7 +27,7 @@ import { resolveSharedKey } from './decryptHelpers';
 import { canEditMessage, preferMessageBody } from '../../utils/messageContent.ts';
 import { prepareForwardMedia } from '../../services/forwardMedia';
 import { isSavedMessagesChat, requiresPersonalE2EE } from '../../utils/savedMessages';
-import { canMarkVisibleChat, isUnreadIncoming } from '../../utils/chatReadState.js';
+import { canMarkVisibleChat, isUnreadIncoming, sameViewerUnreadState } from '../../utils/chatReadState.js';
 import { compareMessages } from '../../utils/messageCursor.ts';
 
 /**
@@ -65,6 +65,10 @@ export function useChatActions({
         return;
       }
       if (!isCurrentSession()) return;
+      // Reconcile only the snapshot we acknowledged. A newer realtime insert,
+      // delete or receipt can reach the sidebar while the total is in flight.
+      // Record the result in queue order, not a stale render-time closure.
+      let acknowledged;
       setChats((prevChats) => prevChats.map((chat) => {
         if (chat.id !== chatId) return chat;
         let newlyRead = 0;
@@ -75,18 +79,25 @@ export function useChatActions({
           void updateCachedMessageFields(message.id, fields, { chatId, userId: currentUser.id });
           return { ...message, ...fields };
         });
-        if (!newlyRead && typeof chat.unread_count !== 'number') return chat;
+        if (!newlyRead && typeof chat.unread_count !== 'number') {
+          acknowledged = chat;
+          return chat;
+        }
         // Own realtime receipts may arrive before this RPC resolves. Only
         // decrement rows not yet acknowledged locally; then reconcile the total.
         const remaining = typeof chat.unread_count === 'number'
           ? Math.max(0, chat.unread_count - newlyRead) : undefined;
-        return { ...chat, messages, unread_count: remaining };
+        const next = { ...chat, messages, unread_count: remaining };
+        acknowledged = next;
+        return next;
       }));
       if (dataService.isLive()) {
         const counts = await dataService.fetchUnreadChatCounts([chatId]).catch(() => null);
         const exact = counts?.get(chatId);
         if (Number.isSafeInteger(exact) && isCurrentSession() && lastReadRequestRef.current.get(chatId) === request) {
           setChats((previousChats) => previousChats.map((chat) => chat.id === chatId
+            && isCurrentSession() && lastReadRequestRef.current.get(chatId) === request
+            && sameViewerUnreadState(acknowledged, chat, currentUser.id)
             ? { ...chat, unread_count: exact } : chat));
         }
       }

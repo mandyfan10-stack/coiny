@@ -893,3 +893,54 @@ test('GIF replies keep their selected message when delivery fails', async ({page
  expect(await page.evaluate(() => window.__messageOperations.requests.at(-1)))
    .toMatchObject({kind:'send', text:'', media:url, replyTo:'two'});
 });
+
+for (const incoming of [true, false]) {
+ test(`read-count reconciliation ${incoming ? 'preserves a newer incoming badge' : 'applies a stable server count'} after leaving the conversation`, async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.addInitScript(incoming => {
+   const make = (id, name, unread_count, messages) => ({ id, name, unread_count, messages,
+    type:'group', members:[{id:'self', name:'Я'}, {id:'peer', name:'Анна'}], settings:{} });
+   localStorage.setItem('operations-messages', JSON.stringify([make('source','Начальный чат',0,[]),
+    make('target','Группа',incoming ? 1 : 4,[{id:'seen-row',senderId:'peer',text:'Прочитать',timestamp:'2026-10-19T13:00:00Z'}])]));
+  }, incoming);
+  await open(page);
+  await page.evaluate(async () => {
+   const { dataService } = await import('/src/services/dataLayer.js');
+   const control = window.__messageOperations;
+   dataService.markMessagesAsRead = async () => true;
+   dataService.fetchUnreadChatCounts = () => new Promise(resolve => { control.finishReadCount = resolve; });
+   control.enableRealtime(null);
+  });
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  const back = page.getByRole('button',{name:'Назад', exact:true});
+  if (await back.isVisible()) await back.click();
+  const target = page.locator('[data-chat-id="target"]');
+  await target.click();
+  await expect(page.locator('[data-message-id="seen-row"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.finishReadCount)).toBe('function');
+  if (await back.isVisible()) await back.click();
+  await page.locator('[data-chat-id="source"]').click();
+  await expect(page.locator('.chat-header-title')).toHaveText('Начальный чат');
+  if (incoming) {
+   await page.evaluate(() => window.__messageOperations.emit('messages','INSERT', {
+    id:'arrived-after-count', chat_id:'target', sender_id:'peer', text:'Новое сообщение', created_at:'2026-10-19T13:02:00Z'
+   }));
+   await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(c=>c.id==='target').unread_count)).toBe(1);
+  } else {
+   // A concurrent reaction changes the chat and message objects, but not who
+   // has read anything. The authoritative count should still correct the badge.
+   await page.evaluate(() => window.__messageOperations.emit('messages','UPDATE',{
+    id:'seen-row', chat_id:'target', reactions:[{emoji:'👍',count:1,users:['peer']}]
+   }));
+   await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(c=>c.id==='target').messages[0].reactions?.length)).toBe(1);
+  }
+  await page.evaluate(async () => {
+   window.__messageOperations.finishReadCount(new Map([['target', 0]]));
+   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  if (await back.isVisible()) await back.click();
+  const badge = target.locator('.unread-badge');
+  if (incoming) await expect(badge).toHaveText('1');
+  else await expect(badge).toHaveCount(0);
+ });
+}

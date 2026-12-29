@@ -6,6 +6,18 @@ export function isUnreadIncoming(message, viewerId) {
     && !(message.readForViewer ?? (Array.isArray(message.reads) ? message.reads.includes(viewerId) : message.read)));
 }
 
+// A count read can overlap incoming messages/receipts, while reactions,
+// text edits and sidebar metadata need not invalidate its result.
+export function sameViewerUnreadState(before, after, viewerId) {
+  if (!before || before.id !== after.id || before.unread_count !== after.unread_count) return false;
+  if (before.messages === after.messages) return true;
+  const unread = new Set(before.messages.filter(row => isUnreadIncoming(row, viewerId)).map(row => row.id));
+  for (const row of after.messages) {
+    if (isUnreadIncoming(row, viewerId) && !unread.delete(row.id)) return false;
+  }
+  return unread.size === 0;
+}
+
 export function canMarkVisibleChat(documentRef = globalThis.document) {
   return Boolean(documentRef?.visibilityState === 'visible'
     && (typeof documentRef.hasFocus !== 'function' || documentRef.hasFocus()));

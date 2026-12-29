@@ -305,11 +305,13 @@ export default function StoryViewer() {
 
     // Quick tap (< 250ms and movement < 15px and not a hold)
     if (elapsed < 250 && Math.abs(dx) < 15 && Math.abs(dy) < 15 && !start.isHold) {
-      const containerWidth = e.currentTarget?.offsetWidth || window.innerWidth;
-      const rect = e.currentTarget?.getBoundingClientRect();
-      const relativeX = rect ? clientX - rect.left : clientX;
+      // Pointer-up bubbles to the full-screen backdrop, but tap zones
+      // belong to the visible card (narrower on desktop and in landscape).
+      const rect = dialogRef.current?.getBoundingClientRect();
+      if (!rect?.width || clientX < rect.left || clientX > rect.right ||
+          clientY < rect.top || clientY > rect.bottom) return;
 
-      if (relativeX < containerWidth * 0.35) {
+      if (clientX - rect.left < rect.width * 0.35) {
         handlePrev();
       } else {
         handleNext();

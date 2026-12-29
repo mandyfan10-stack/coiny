@@ -81,7 +81,13 @@ export function useCallMedia({
         for (const pc of pending) {
           if (!current(token)) { stopStreamTracks(stream); return false; }
           targets.add(pc);
-          await replaceOrAddVideoTrack(pc, videoTrack, stream);
+          try {
+            await replaceOrAddVideoTrack(pc, videoTrack, stream);
+          } catch (error) {
+            // A group member may have left or rejoined while the native
+            // operation waited. Only a failure on a still-owned PC matters.
+            if (peers().includes(pc)) throw error;
+          }
           if (!current(token)) { stopStreamTracks(stream); return false; }
         }
         pending = peers().filter(pc => !targets.has(pc));

@@ -61,3 +61,44 @@ for (const group of [false, true]) {
     });
   }
 }
+
+test('group display switch survives a participant leaving while the browser replaces their track', async ({ page }) => {
+  await page.goto('/tests/ui/call-transport-fixture.html?group=1&encrypted=1');
+  await page.getByRole('button', { name: 'Start A', exact: true }).click();
+  for (const id of ['B', 'C']) {
+    await expect(page.getByTestId('status-' + id)).toHaveText('incoming');
+    await page.getByRole('button', { name: 'Accept ' + id, exact: true }).click();
+  }
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.pcs.filter(pc =>
+    pc.remoteDescription && pc.localDescription && pc.signalingState === 'stable').length)).toBe(6);
+  await page.getByRole('button', { name: 'Camera A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => ['B', 'C'].every(id => Boolean(window.__callTransportTest.apis[id]
+    .groupCallParticipants.find(member => member.id === 'A')?.cameraStream)))).toBe(true);
+  await page.evaluate(() => {
+    const control = window.__callTransportTest;
+    const pc = control.pcs.find((item, index) => item.fixtureOwner === 'A'
+      && control.pcs[control.counterpart(index)]?.fixtureOwner === 'C');
+    const sender = pc.getSenders().find(item => item.track?.kind === 'video');
+    const replace = sender.replaceTrack.bind(sender);
+    sender.replaceTrack = async next => {
+      // Hold the real native operation until the other user has left.
+      await new Promise(resolve => { control.finishDepartingReplace = resolve; });
+      control.departedStateAtReplacement = pc.signalingState;
+      try { await replace(next); }
+      catch (error) { control.departedReplacementError = error.name; throw error; }
+    };
+  });
+  await page.getByRole('button', { name: 'Screen A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__callTransportTest.finishDepartingReplace)).toBe('function');
+  await page.getByRole('button', { name: 'End C', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.apis.A.groupCallParticipants
+    .map(member => member.id).sort())).toEqual(['A', 'B']);
+  await page.evaluate(() => window.__callTransportTest.finishDepartingReplace());
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.departedStateAtReplacement)).toBe('closed');
+  await expect.poll(() => page.evaluate(() => window.__callTransportTest.departedReplacementError)).toBe('InvalidStateError');
+  await expect.poll(() => remoteKind(page, true)).toBe('screen');
+  expect(await page.evaluate(() => {
+    const a = window.__callTransportTest.apis.A;
+    return [a.callState.status, a.isScreenSharing, a.localVideoStream?.getVideoTracks()[0]?.readyState, a.mediaError];
+  })).toEqual(['connected', true, 'live', null]);
+});
