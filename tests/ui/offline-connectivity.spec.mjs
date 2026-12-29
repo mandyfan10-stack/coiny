@@ -106,3 +106,74 @@ for (const reason of ['transport recovery', 'a missed online event']) {
     }
   });
 }
+
+test('outbox delivery restores server clock order after a peer message arrives', async ({page}) => {
+ await page.goto(fixture);
+ await page.waitForFunction(()=>window.__deliveryTest?.send);
+ await page.evaluate(()=>window.__deliveryTest.online(false));
+ const own=await page.evaluate(()=>window.__deliveryTest.send('Без сети'));
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.queue.length)).toBe(1);
+ await page.evaluate(id=>{
+  const c=window.__deliveryTest;
+  const group=c.state.chats.find(g=>g.id==='group');
+  const local=group.messages.find(m=>m.id===id);
+  const ts=new Date(+new Date(local.timestamp)+1000).toISOString();
+  c.addChat({...group,messages:[...group.messages,{id:'peer-new',senderId:'peer',text:'Новый ответ',createdAt:ts,timestamp:ts}]});
+  c.confirmedAt=new Date(+new Date(local.timestamp)+2000).toISOString();
+ },own);
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.chats[0].messages.map(m=>m.id))).toEqual([own,'peer-new']);
+ await page.evaluate(()=>window.__deliveryTest.online(true));
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.queue.length)).toBe(0);
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.chats[0].messages.map(m=>m.id))).toEqual(['peer-new',own]);
+ expect(await page.evaluate(async()=>[window.__deliveryTest.sent.length,(await window.__deliveryTest.readCache())[0].createdAt===window.__deliveryTest.confirmedAt])).toEqual([1,true]);
+});
+
+test('Offline retry retains an earlier Realtime-confirmed edited and read bubble on cold cache readback',async({page})=>{
+ await page.routeWebSocket(/.*/,()=>{});
+ await page.route(/^https?:/,r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
+ await page.goto(fixture);
+ await page.waitForFunction(()=>window.__deliveryTest?.send);
+ const id=await page.evaluate(async()=>{const c=window.__deliveryTest;c.online(false);return await c.send('Исходное сообщение');});
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.queue.length)).toBe(1);
+ await page.evaluate(async(id)=>{
+  const c=window.__deliveryTest,db=await import('/src/utils/indexedDbHelper.js');
+  const g=c.state.chats[0],written='2026-03-04T14:00:00.817042Z',edited='2026-03-04T14:05:00Z';
+  const afterEchoAndEdit={...g.messages.find(m=>m.id===id),text:'Поздняя правка',createdAt:written,timestamp:new Date(written),editedAt:edited,read:true,reads:['peer'],isPending:false,isOptimistic:false,isFailed:false}; c.confirmedAt=written;
+  await db.saveCachedMessage(afterEchoAndEdit,'group','delivery-self'); await db.saveCachedMessages('group',[afterEchoAndEdit],'delivery-self');
+  c.addChat({...g,messages:[afterEchoAndEdit]});
+ },id);
+ await page.evaluate(()=>window.__deliveryTest.online(true));
+ await expect.poll(()=>page.evaluate(()=>window.__deliveryTest.state.queue.length)).toBe(0);
+ const rows=await page.evaluate(async()=>{const c=window.__deliveryTest;return [c.state.chats[0].messages,await c.readCache(),await c.readLegacy()].map(([r])=>[r.text,r.editedAt,r.read,r.reads,r.createdAt]);});
+ expect(rows).toEqual(Array(3).fill(['Поздняя правка','2026-03-04T14:05:00Z',true,['peer'],'2026-03-04T14:00:00.817042Z']));
+});
+
+test('Settled offline attachment receives its uploaded URL without replacing a newer media value', async ({page}) => {
+  await page.goto(fixture);
+  const rows = await page.evaluate(async () => {
+    const db = await import('/src/utils/indexedDbHelper.js');
+    const me = 'delivery-self', chatId = 'group';
+    // No files are uploaded. Feed the public queue transaction the same
+    // earlier placeholder and final storage reference the upload supplies.
+    for (const [id, cachedMedia, media] of [
+      ['missing', null, 'storage:uploaded-a'], ['temporary','blob:placeholder','storage:uploaded-b'],
+      ['already-set','storage:newer','storage:uploaded-c']
+    ]) {
+      const item = { queueId:id, optimisticId:id, chatId, senderId:me, text:'До изменения', hasOfflineMedia:true };
+      const original = { id, senderId:me,text:item.text,media,createdAt:'2026-03-04T14:00:00.817042Z',timestamp:new Date('2026-03-04T14:00:00Z') };
+      await db.putOfflineQueueEntry(me,item,{...original,isPending:true,isOptimistic:true});
+      const prior = {...original,text:'Новая подпись',editedAt:'2026-03-04T14:06:00Z',read:true,media:cachedMedia};
+      await db.saveCachedMessage(prior,chatId,me);
+      const old = await db.getCachedMessages(chatId,me) || [];
+      await db.saveCachedMessages(chatId,[...old,prior],me);
+      await db.settleOfflineQueueEntry(me,item,original);
+    }
+    const groups = await Promise.all([db.getCachedMessagesForChat(chatId,me),db.getCachedMessages(chatId,me)]);
+    return groups.map(list=>list.map(r=>[r.id,r.media,r.text,r.read]).sort());
+  });
+  const expected = [
+    ['already-set','storage:newer','Новая подпись',true],['missing','storage:uploaded-a','Новая подпись',true],
+    ['temporary','storage:uploaded-b','Новая подпись',true]
+  ];
+  expect(rows).toEqual([expected,expected]);
+});

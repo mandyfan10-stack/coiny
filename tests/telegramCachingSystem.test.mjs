@@ -171,7 +171,8 @@ test('useChatLoader preserves older history on SWR merge and supports local pagi
 });
 
 test('message confirmation updates isOptimistic status in IndexedDB across actions, realtime, and offline sync', () => {
-  assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*isOptimistic:\s*false,\s*isPending:\s*false\s*\},\s*\{ chatId: targetChatId, userId: currentUser\.id \}\)/);
+  assert.match(useChatActionsCode, /const confirmation = \{\s*isOptimistic:\s*false,\s*isPending:\s*false,[\s\S]*?createdAt: sent\.created_at/);
+  assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId, confirmation, \{ chatId: targetChatId, userId: currentUser\.id \}\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(newMsg\.id,\s*\{\s*isOptimistic:\s*false/);
   assert.match(useOfflineSyncCode, /const confirmed = \{[\s\S]*?id:\s*data\.id[\s\S]*?isOptimistic:\s*false/);
   assert.match(useOfflineSyncCode, /settleOfflineQueueEntry\(userId, item, confirmed\)/);

@@ -97,3 +97,44 @@ test('reset request keeps the deployed application path and an explicit recovery
   expected.searchParams.set('auth', 'recovery');
   await expect.poll(() => requests.find(row => row.path.endsWith('/recover'))?.redirect).toBe(expected.href);
 });
+
+for (const status of [200, 429]) {
+  test(`reset email: leaving a pending request isolates its late ${status} response from a new visit`, async ({ page }) => {
+    await routes(page);
+    const pending = new Map();
+    await page.route(/\/auth\/v1\/recover(?:\?|$)/, route => {
+      pending.set(route.request().postDataJSON().email, route);
+    });
+    const first = 'first@example.test', next = 'second@example.test';
+    const back = page.getByRole('button', { name: 'Вернуться ко входу', exact: true });
+    const submit = page.locator('.auth-reset-flow button[type=submit]');
+    const open = async email => {
+      await page.getByRole('button', { name: 'Забыли пароль?' }).click();
+      await page.locator('#resetIdentifier').fill(email);
+      await submit.click();
+      await expect.poll(() => pending.has(email)).toBe(true);
+    };
+    const finish = async (email, responseStatus) => {
+      const handled = page.waitForEvent('requestfinished', { predicate: req => req.url().includes('/auth/v1/recover') && req.postDataJSON()?.email === email });
+      await pending.get(email).fulfill({ status: responseStatus, contentType: 'application/json',
+        body: JSON.stringify(responseStatus === 200 ? {} : { code: 'over_request_rate_limit', msg: 'Too many requests' }) });
+      await handled;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await page.goto(fixture);
+    await open(first);
+    await expect(back).toBeEnabled();
+    await back.click();
+    await expect(page.locator('#loginIdentifier')).toBeVisible();
+    await open(next);
+    await finish(first, status);
+    await expect(page.locator('#resetIdentifier')).toHaveValue(next);
+    await expect(submit).toBeDisabled();
+    await expect(page.locator('.auth-error-alert,.auth-reset-success-banner')).toHaveCount(0);
+    await finish(next, 200);
+    await expect(page.locator('.auth-reset-success-banner')).toBeVisible();
+    await expect(back).toHaveCount(1);
+    await back.click();
+    await expect(page.locator('#loginIdentifier')).toBeVisible();
+  });
+}

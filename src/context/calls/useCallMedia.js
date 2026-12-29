@@ -31,6 +31,9 @@ export function useCallMedia({
       && mediaGenerationRef?.current === token.generation
       && (!checkOperation || operation.current === token.operation);
   };
+  // Once permission is granted, a duplicate click must not supersede the
+  // native sender handoff: the browser may already have assigned its track.
+  const switchingTo = screen => Boolean(handoff.current && handoff.current.screen === screen && current(handoff.current.token));
   const peers = () => chats.find(chat => chat.id === callState.chatId)?.type === 'group'
     ? Object.values(pcsRef.current) : [pcRef.current].filter(Boolean);
   const report = (token, message) => { if (current(token)) setMediaError?.(message); };
@@ -70,7 +73,7 @@ export function useCallMedia({
     const previous = localVideoStreamRef.current;
     const videoTrack = stream.getVideoTracks()[0];
     const targets = new Set();
-    const swap = { previous, previousEnded: false };
+    const swap = { previous, previousEnded: false, token, screen };
     handoff.current = swap;
     let ready = false;
     try {
@@ -154,6 +157,7 @@ export function useCallMedia({
     } catch { report(token, 'Не удалось восстановить камеру. Проверьте разрешения.'); }
   };
   const toggleCallVideo = async () => {
+    if (switchingTo(false)) return;
     const token = begin();
     if (!current(token)) return;
     if (localVideoStreamRef.current && !screenStreamRef.current) {
@@ -170,6 +174,7 @@ export function useCallMedia({
     finally { if (requestedCamera.current === token) requestedCamera.current = null; }
   };
   const toggleCallScreenShare = async () => {
+    if (switchingTo(true)) return;
     if (screenStreamRef.current) { await stopScreenSharing(true); return; }
     const token = begin();
     if (!current(token)) return;

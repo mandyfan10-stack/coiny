@@ -1115,3 +1115,46 @@ test('a later gesture can start remote call audio after the first retry was also
   await expect(remote).toHaveAttribute('data-started', 'true');
   await expect.poll(() => remote.evaluate(el => !el.paused && el.srcObject.getAudioTracks()[0].readyState === 'live')).toBe(true);
 });
+
+for (const kind of ['camera', 'display']) test(`repeat ${kind} click during native handoff keeps the live video sender`, async ({ page }) => {
+  await openCallerOverlayCall(page);
+  const targetScreen = kind === 'display';
+  const camera = page.getByTitle('Включить камеру', { exact: true });
+  const screen = page.getByTitle('Демонстрация экрана', { exact: true });
+  await (targetScreen ? camera : screen).click();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__callTransportTest.apis.B.remoteVideoStream))).toBe(true);
+  await page.evaluate(kind => {
+    const c = window.__callTransportTest;
+    const native = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = async function(track) {
+      await native.call(this, track);
+      if (!c.finishVideoHandoff && c.captures.some(x => x.kind === kind && x.stream.getVideoTracks().includes(track))) {
+        await new Promise(resolve => { c.finishVideoHandoff = resolve; });
+      }
+    };
+  }, kind);
+  const button = targetScreen ? screen : camera;
+  await button.click();
+  await expect.poll(() => page.evaluate(() => typeof window.__callTransportTest.finishVideoHandoff)).toBe('function');
+  await page.evaluate(kind => {
+    const c = window.__callTransportTest;
+    const method = kind === 'display' ? 'getDisplayMedia' : 'getUserMedia';
+    c.extraPickerCount = 0;
+    navigator.mediaDevices[method] = async () => {
+      c.extraPickerCount++;
+      throw new DOMException('Second picker dismissed', 'NotAllowedError');
+    };
+  }, kind);
+  await button.click();
+  await page.evaluate(() => window.__callTransportTest.finishVideoHandoff());
+  await expect.poll(() => page.evaluate(({ kind, targetScreen }) => {
+    const c = window.__callTransportTest;
+    const a = c.apis.A, b = c.apis.B;
+    const track = c.captures.find(x => x.kind === kind)?.stream.getVideoTracks()[0];
+    return { pickers: c.extraPickerCount, nativeTrack: track?.readyState,
+      sender: c.pcs.some(pc => pc.fixtureOwner === 'A' && pc.getSenders().some(s => s.track === track)),
+      local: a.localVideoStream?.getVideoTracks()[0] === track && a.isScreenSharing === targetScreen,
+      remote: Boolean(b.remoteVideoStream) && Boolean(b.callState.isRemoteScreenSharing) === targetScreen,
+      error: a.mediaError };
+  }, { kind, targetScreen })).toEqual({ pickers: 0, nativeTrack: 'live', sender: true, local: true, remote: true, error: null });
+});

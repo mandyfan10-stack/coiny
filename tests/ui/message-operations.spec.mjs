@@ -944,3 +944,53 @@ for (const incoming of [true, false]) {
   else await expect(badge).toHaveCount(0);
  });
 }
+
+for (const receipt of ['insert response', 'realtime echo']) {
+ test(`server clock restores bubble order after ${receipt}`, async ({page}) => {
+  // The optimistic clock is ahead. The server puts our row just before a
+  // peer's row within the same millisecond, irrespective of lexical ID order.
+  const day = '2024-01-02T03:04:05.';
+  await page.addInitScript(day => {
+   localStorage.setItem('operations-messages', JSON.stringify([{
+    id:'source',name:'Очередность',type:'group',createdBy:'self',settings:{},
+    members:[{id:'self',name:'Я'},{id:'peer',name:'Друг'}],
+    messages:[{id:'000-peer', senderId:'peer',text:'От собеседника',createdAt:day+'123002Z',timestamp:day+'123Z'}]
+   }]));
+  }, day);
+  await open(page);
+  await page.evaluate(async ts=>{
+   const {dataService}=await import('/src/services/dataLayer.js');
+   dataService.isLive=()=>true;
+   window.__messageOperations.confirmedAt=ts;
+   window.__messageOperations.holdSend=true;
+  },receipt==='insert response'?day+'123001Z':null);
+  await input(page).fill('Моё сообщение'); await input(page).press('Enter');
+  const bubbles=page.locator('.messages-list [data-message-id]');
+  await expect(bubbles).toHaveCount(2);
+  const own=await bubbles.nth(1).getAttribute('data-message-id');
+  expect(own).not.toBe('000-peer');
+  await expect.poll(()=>page.evaluate(()=>typeof window.__messageOperations.releaseSend)).toBe('function');
+  // A legacy history snapshot may coexist with the relational cache.
+  await page.evaluate(async()=>{
+   const {saveCachedMessages}=await import('/src/utils/indexedDbHelper.js');
+   await saveCachedMessages('source',window.__messageOperations.chats[0].messages,'self');
+  });
+  if (receipt==='realtime echo') {
+   await page.evaluate(()=>window.__messageOperations.enableRealtime(null));
+   await expect.poll(()=>page.evaluate(()=>window.__messageOperations.listenerCount())).toBe(3);
+   await page.evaluate(([id,ts])=>window.__messageOperations.emit('messages','INSERT',{
+    id,chat_id:'source',sender_id:'self',text:'Моё сообщение',created_at:ts
+   }), [own,day+'123001Z']);
+  }
+  await page.evaluate(()=>window.__messageOperations.releaseSend());
+  await expect(input(page)).toHaveValue('');
+  await expect(bubbles.first()).toHaveAttribute('data-message-id',own);
+  await expect(bubbles.nth(1)).toHaveAttribute('data-message-id','000-peer');
+  await expect.poll(()=>page.evaluate(async id=>{
+   const {getCachedMessagesForChat,getCachedMessages}=await import('/src/utils/indexedDbHelper.js');
+   const m=(await getCachedMessagesForChat('source','self')).find(m=>m.id===id);
+   const legacy=await getCachedMessages('source','self');
+   return [m?.createdAt,m?.timestamp?.toISOString(),legacy.map(m=>m.id),legacy[0]?.timestamp.toISOString()];
+  },own)).toEqual([day+'123001Z',day+'123Z',[own,'000-peer'],day+'123Z']);
+ });
+}

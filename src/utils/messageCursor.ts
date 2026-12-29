@@ -35,3 +35,12 @@ export function compareMessages(left: MessageOrderLike, right: MessageOrderLike)
   const rightId = String(right.id || '');
   return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
 }
+
+/** A confirmed server timestamp may move one optimistic bubble across its neighbours. */
+export function replaceMessageInOrder<T extends MessageOrderLike>(messages: T[], index: number, message: T): T[] {
+  const next = messages.slice();
+  next[index] = message;
+  if ((index > 0 && compareMessages(next[index - 1], message) > 0)
+    || (index + 1 < next.length && compareMessages(message, next[index + 1]) > 0)) next.sort(compareMessages);
+  return next;
+}

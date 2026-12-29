@@ -28,7 +28,7 @@ import { canEditMessage, preferMessageBody } from '../../utils/messageContent.ts
 import { prepareForwardMedia } from '../../services/forwardMedia';
 import { isSavedMessagesChat, requiresPersonalE2EE } from '../../utils/savedMessages';
 import { canMarkVisibleChat, isUnreadIncoming, sameViewerUnreadState } from '../../utils/chatReadState.js';
-import { compareMessages } from '../../utils/messageCursor.ts';
+import { compareMessages, replaceMessageInOrder } from '../../utils/messageCursor.ts';
 
 /**
  * Chat mutations: create/delete, send, reactions, members, settings.
@@ -420,21 +420,20 @@ export function useChatActions({
         const sent = await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, { forwardedFrom: forwardedFromToSend });
         if (!isCurrentSession()) return false;
         if (dataService.isLive() && !sent?.id) throw new Error('Сервер не подтвердил отправку сообщения.');
-        // Persist confirmed status to IndexedDB cache
-        void updateCachedMessageFields(messageId, { isOptimistic: false, isPending: false }, { chatId: targetChatId, userId: currentUser.id });
+        // An INSERT response can be the only receipt if Realtime is delayed or
+        // disconnected. Keep the server's full-precision ordering key, not the
+        // optimistic device clock. Older/mock responses may omit created_at.
+        const time = typeof sent?.created_at === 'string' ? new Date(sent.created_at) : null;
+        const confirmation = { isOptimistic: false, isPending: false,
+          ...(time && Number.isFinite(time.getTime()) ? { createdAt: sent.created_at, timestamp: time, timestampIso: time.toISOString() } : {}) };
+        void updateCachedMessageFields(messageId, confirmation, { chatId: targetChatId, userId: currentUser.id });
 
         // Confirm delivery locally even if the INSERT realtime event is coalesced
         // with an existing optimistic bubble.
         setChats((prevChats) => prevChats.map((c) => {
           if (c.id !== targetChatId) return c;
-          return {
-            ...c,
-            messages: c.messages.map((m) => (
-              m.id === messageId
-                ? { ...m, isOptimistic: false, isPending: false }
-                : m
-            ))
-          };
+          const i = c.messages.findIndex(m => m.id === messageId);
+          return i === -1 ? c : { ...c, messages: replaceMessageInOrder(c.messages, i, { ...c.messages[i], ...confirmation }) };
         }));
         return messageId;
       } catch (error) {

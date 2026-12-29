@@ -96,3 +96,16 @@ powershell -File scripts/setup-windows-signing-secrets.ps1 -PfxPath C:\path\to\c
 
 Секреты: `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`.  
 Пока секретов нет — EXE **unsigned**, SmartScreen предупреждает. Подробности: [SIGNING.md](./SIGNING.md).
+
+### Android: offline check against existing installs (optional QA)
+
+A valid APK signature does **not** by itself show that an existing Coiny install will accept an update. Use the same Android SDK Build Tools directory (with `aapt` and `lib/apksigner.jar`) and a JRE for both commands. Inputs are existing files: there is no download, signing, install, upload or production workflow change.
+
+```sh
+node scripts/qa/android-update.mjs "$ANDROID_HOME/build-tools/35.0.0" CoinGram-1.20.97-android.apk --baseline
+node scripts/qa/android-update.mjs "$ANDROID_HOME/build-tools/35.0.0" ./app-release.apk 1.20.99
+```
+
+The version on line two is an **example**, not a released candidate. The historical pin is the exact [v1.20.97 release APK](https://github.com/mandyfan10-stack/coiny/releases/tag/v1.20.97), asset ID 705647649, 6,638,231 bytes. Its independently published file digest is not the signer fingerprint: the file SHA-256 starts with `5f587c64`, while the verified certificate SHA-256 starts with `19101b26`. The complete public pins are in the QA script.
+
+The check reads the actual manifest and verified APK certificate, not the filename or Gradle source. The app ID must remain `com.coingram.chat`; the embedded name and encoded versionCode must match the requested, newer version. It checks the existing single signer, v2 signature, and SDK bounds (v1.20.97 was min SDK 24, target SDK 36). A signer change, including an intentional rotation, requires separate review. These are artifact checks, **not** proof of an on-device upgrade, preservation of chats, rollback support, or Android runtime behavior.

@@ -458,6 +458,7 @@ export default function ChatArea() {
       />}
       {search.isSearchOpen && (
         <ChatSearchBar
+          inputRef={search.inputRef}
           searchQuery={search.searchQuery}
           onSearchChange={search.handleSearchChange}
           totalMatches={search.matchCount}

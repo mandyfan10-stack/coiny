@@ -624,3 +624,46 @@ for (const [layout, size] of [
     await expect(card.locator('.story-caption')).toHaveText('Рабочее место');
   });
 }
+
+for (const shortcut of ['Control+f', 'Meta+f']) {
+  test(`repeated ${shortcut} sends typing to in-chat search, not the composer`, async ({ page }) => {
+    await readySearchLayer(page);
+    const search = page.getByTestId('chat-search-input');
+    const composer = page.getByRole('textbox', { name: 'Сообщение', exact: true });
+    const rows = page.locator('.message-row');
+    const before = await rows.count();
+    await page.keyboard.press(shortcut);
+    await expect(search).toBeFocused();
+    await search.fill('обеда');
+    await composer.fill('Неотправленный черновик');
+    await page.keyboard.press(shortcut);
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    await expect(rows).toHaveCount(before);
+    await expect(composer).toHaveValue('Неотправленный черновик');
+    await expect(search).toHaveValue('x');
+    await expect(search).toBeFocused();
+  });
+}
+
+for (const key of ['Enter', 'Escape']) {
+  test(`IME ${key} belongs to in-chat query composition, not search navigation`, async ({ page }) => {
+    await readySearchLayer(page);
+    await page.keyboard.press('Control+f');
+    const search = page.getByTestId('chat-search-input');
+    const counter = page.getByTestId('chat-search-counter');
+    await search.fill('о');
+    const before = await counter.innerText();
+    expect(before).toMatch(/^1 из [2-9]$/);
+    // Browser-level event with the IME bit. Native input-method candidate
+    // windows themselves are outside Playwright's control.
+    const notCanceled = await search.evaluate((el, key) => el.dispatchEvent(
+      new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true })), key);
+    expect(notCanceled).toBe(true);
+    await expect(search).toBeFocused();
+    await expect(counter).toHaveText(before);
+    await search.press(key);
+    if (key === 'Escape') await expect(search).toHaveCount(0);
+    else await expect(counter).not.toHaveText(before);
+  });
+}

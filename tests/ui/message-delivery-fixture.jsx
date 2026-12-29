@@ -25,7 +25,7 @@ dataService.sendMessage = async (...args) => {
   if (mode === 'network') throw new Error('failed to fetch');
   if (mode === 'permission') throw new Error('permission denied');
   controller.sent.push(args);
-  return { id: args[5], created_at: new Date().toISOString() };
+  return { id: args[5], created_at: controller.confirmedAt ?? new Date().toISOString() };
 };
 
 // Exercise the real chat formatter with synthetic server rows and a trusted RPC ID.

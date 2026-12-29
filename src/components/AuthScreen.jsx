@@ -47,9 +47,19 @@ export default function AuthScreen() {
 
   const passwordInputRef = useRef(null);
 
+  const activeResetRequest = useRef(null);
+  const leaveReset = () => {
+    // The email may already be on its way. Only detach its UI result.
+    activeResetRequest.current = null;
+    setIsResetPassword(false);
+    setResetLoading(false);
+    setResetSent(false);
+    setErrorMsg('');
+  };
+
   const handleResetSubmit = async (e) => {
     e.preventDefault();
-    if (resetLoading) return;
+    if (activeResetRequest.current) return;
     setErrorMsg('');
 
     const identifier = resetIdentifier.trim();
@@ -58,19 +68,26 @@ export default function AuthScreen() {
       return;
     }
 
+    const request = Symbol();
+    activeResetRequest.current = request;
     setResetLoading(true);
     try {
       const { error } = await resetPasswordForEmail(identifier);
+      if (activeResetRequest.current !== request) return;
       if (error) {
         setErrorMsg(error.message || 'Ошибка при отправке ссылки для восстановления.');
       } else {
         setResetSent(true);
       }
     } catch (err) {
+      if (activeResetRequest.current !== request) return;
       console.error(err);
       setErrorMsg('Произошла непредвиденная ошибка. Попробуйте еще раз.');
     } finally {
-      setResetLoading(false);
+      if (activeResetRequest.current === request) {
+        activeResetRequest.current = null;
+        setResetLoading(false);
+      }
     }
   };
 
@@ -497,28 +514,11 @@ export default function AuthScreen() {
                       type="button"
                       className="auth-submit-btn"
                       style={{ marginTop: '16px' }}
-                      onClick={() => {
-                        setIsResetPassword(false);
-                        setResetSent(false);
-                        setErrorMsg('');
-                      }}
+                      onClick={leaveReset}
                     >
                       <LogIn size={18} />
                       <span>Вернуться ко входу</span>
                     </Button>
-                    <div className="auth-reset-actions" style={{ marginTop: '4px' }}>
-                      <button
-                        type="button"
-                        className="auth-link-btn"
-                        onClick={() => {
-                          setIsResetPassword(false);
-                          setResetSent(false);
-                          setErrorMsg('');
-                        }}
-                      >
-                        Вернуться ко входу
-                      </button>
-                    </div>
                   </div>
                 ) : (
                   <form onSubmit={handleResetSubmit} className="auth-form">
@@ -547,11 +547,7 @@ export default function AuthScreen() {
                       <button
                         type="button"
                         className="auth-link-btn"
-                        onClick={() => {
-                          setIsResetPassword(false);
-                          setErrorMsg('');
-                        }}
-                        disabled={resetLoading}
+                        onClick={leaveReset}
                       >
                         Вернуться ко входу
                       </button>

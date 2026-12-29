@@ -53,7 +53,7 @@ dataService.sendMessage = async (chatId, senderId, text, replyTo, media, id) => 
  if (control.holdSend) await new Promise(resolve => { control.releaseSend = resolve; });
  if (control.failNetwork) throw new Error('failed to fetch');
  if (control.failSend || control.failSendAt === control.requests.filter(request => request.kind === 'send').length) throw new Error('Тестовая ошибка отправки');
- return { id };
+ return { id, created_at: control.confirmedAt };
 };
 dataService.editMessage = async (id, text, revision) => {
  control.requests.push({ kind: 'edit', id, text, revision });

@@ -1,10 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
 import { X, ChevronUp, ChevronDown } from 'lucide-react';
 import IconButton from '../ui/IconButton';
 import SearchField from '../ui/SearchField';
 import './ChatSearchBar.css';
 
 export default function ChatSearchBar({
+  inputRef,
   searchQuery,
   onSearchChange,
   totalMatches,
@@ -14,14 +15,14 @@ export default function ChatSearchBar({
   partialHistory = false,
   onClose
 }) {
-  const inputRef = useRef(null);
-
   useEffect(() => {
     // Focus the search input when search bar opens
     inputRef.current?.focus();
-  }, []);
+  }, [inputRef]);
 
   const handleKeyDown = (e) => {
+    // Enter/Escape confirm or cancel the IME candidate before editing the query.
+    if (e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

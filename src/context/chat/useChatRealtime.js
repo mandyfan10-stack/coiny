@@ -11,7 +11,7 @@ import { decryptMessageFields, resolveSharedKey } from './decryptHelpers';
 import { playSound } from '../../utils/sounds';
 import { showIncomingNotification } from '../../services/notificationService';
 import { createRecentReaders, isUnreadIncoming, mergeRealtimeReadState } from '../../utils/chatReadState.js';
-import { compareMessages } from '../../utils/messageCursor.ts';
+import { compareMessages, replaceMessageInOrder } from '../../utils/messageCursor.ts';
 import {
   saveCachedMessage,
   cacheConfirmedEdit,
@@ -228,25 +228,20 @@ export function useChatRealtime({
                   reads: formattedMsg.reads,
                   readForViewer: formattedMsg.readForViewer,
                   createdAt: newMsg.created_at,
+                  timestamp: formattedMsg.timestamp,
                   timestampIso: formattedMsg.timestamp.toISOString()
                 }, { chatId: chat.id, userId: currentUser.id });
-                const nextMessages = chat.messages.map((m, index) => (
-                  index === existingIndex
-                    ? preferMessageBody(m, {
-                        ...formattedMsg,
-                        // Keep decrypted plaintext the sender already shows
-                        text: isMe && m.text && !String(m.text).startsWith('e2ee:')
-                          ? m.text
-                          : formattedMsg.text,
-                        media: isMe && m.media && !String(m.media || '').startsWith('e2ee:')
-                          ? m.media
-                          : formattedMsg.media,
-                        read: m.read || formattedMsg.read,
-                        reads: formattedMsg.reads,
-                        readForViewer: m.readForViewer || formattedMsg.readForViewer
-                      })
-                    : m
-                ));
+                const previous = chat.messages[existingIndex];
+                const confirmed = preferMessageBody(previous, {
+                  ...formattedMsg,
+                  // Keep decrypted plaintext the sender already shows.
+                  text: isMe && previous.text && !String(previous.text).startsWith('e2ee:') ? previous.text : formattedMsg.text,
+                  media: isMe && previous.media && !String(previous.media).startsWith('e2ee:') ? previous.media : formattedMsg.media,
+                  read: previous.read || formattedMsg.read,
+                  reads: formattedMsg.reads,
+                  readForViewer: previous.readForViewer || formattedMsg.readForViewer
+                });
+                const nextMessages = replaceMessageInOrder(chat.messages, existingIndex, confirmed);
                 return prevChats.map((c) => (
                   c.id === newMsg.chat_id ? { ...c, messages: nextMessages } : c
                 ));

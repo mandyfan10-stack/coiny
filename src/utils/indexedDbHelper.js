@@ -346,13 +346,30 @@ export async function settleOfflineQueueEntry(userId, item, confirmed = null) {
   ]);
   tx.objectStore(OFFLINE_QUEUE_STORE_NAME).delete(queueEntryKey(userId, item.queueId));
   tx.objectStore(ATTACHMENT_STORE_NAME).delete(item.optimisticId);
-  if (cached?.userId === userContext(userId) && (cached.isOptimistic || cached.isPending || cached.isFailed)) {
-    cache.delete(item.optimisticId);
+  const scoped = cached?.userId === userContext(userId) && cached.chatId === String(item.chatId);
+  const settled = scoped && !cached.isOptimistic && !cached.isPending && !cached.isFailed;
+  if (scoped && !settled) cache.delete(item.optimisticId);
+  // Realtime can confirm, edit and mark this ID read before the offline
+  // request returns. Its older queue payload only contributes the canonical
+  // clock and a permanent reference for a not-yet-resolved upload.
+  const clock = confirmed?.createdAt && Number.isFinite(Date.parse(confirmed.createdAt))
+    ? { createdAt: confirmed.createdAt, timestampIso: new Date(confirmed.createdAt).toISOString() } : null;
+  const enrichSettled = (row) => ({
+    ...row,
+    ...(clock ? { ...clock, ...('timestamp' in row ? { timestamp: clock.timestampIso } : {}) } : {}),
+    ...(item.hasOfflineMedia && typeof confirmed?.media === 'string' && confirmed.media && !confirmed.media.startsWith('blob:')
+      && (!row.media || (typeof row.media === 'string' && row.media.startsWith('blob:'))) ? { media: confirmed.media } : {})
+  });
+  if (confirmed) {
+    if (settled && String(confirmed.id) === cached.id) cache.put(enrichSettled(cached));
+    else cache.put(normalizeCachedMessage(confirmed, item.chatId, userId));
   }
-  if (confirmed) cache.put(normalizeCachedMessage(confirmed, item.chatId, userId));
   if (Array.isArray(oldMessages)) {
-    legacy.put(oldMessages.filter((message) => message.id !== item.optimisticId
-      || (!message.isPending && !message.isOptimistic && !message.isFailed)), legacyKey);
+    const next = oldMessages.filter((message) => message.id !== item.optimisticId
+      || (!message.isPending && !message.isOptimistic && !message.isFailed));
+    legacy.put(confirmed && String(confirmed.id) === item.optimisticId
+      ? next.map(message => message.id === item.optimisticId ? enrichSettled(message) : message)
+      : next, legacyKey);
   }
   await complete;
 }
@@ -1225,7 +1242,7 @@ export async function getCachedMessages(chatId, userId) {
     return raw.map((m) => ({
       ...m,
       timestamp: new Date(m.timestamp)
-    }));
+    })).sort(compareMessages);
   } catch (err) {
     console.warn('Failed to read cached messages from IndexedDB:', err);
     return null;

@@ -404,3 +404,33 @@ test('a group peer leaving during source replacement cannot roll back the other 
   assert.equal(rejoined.senders[0].track, display.track);
   assert.equal(h.renegotiations, 1);
 });
+
+for (const display of [false, true]) test(`repeated ${display ? 'display' : 'camera'} click during native sender handoff keeps the granted source`, async t => {
+  const h = setup(t, true), api = h.render();
+  const original = stream(), next = stream();
+  h.options.localVideoStreamRef.current = original;
+  if (!display) h.options.screenStreamRef.current = original;
+  const entered = defer(), release = defer();
+  for (const pc of Object.values(h.options.pcsRef.current)) pc.addTrack(original.track);
+  h.pc.senders[0].replaceTrack = async function(track) {
+    this.track = track;
+    if (track === next.track) { entered.resolve(); await release.promise; }
+  };
+  const toggle = display ? api.toggleCallScreenShare : api.toggleCallVideo;
+  const grants = display ? h.display : h.camera;
+  const first = toggle();
+  grants[0].resolve(next);
+  await entered.promise;
+  const duplicate = toggle();
+  // On the old hook a second picker opened. Dismissing it killed the granted
+  // source and left a dead sender behind an apparently working local preview.
+  grants[1]?.reject(new Error('Picker dismissed'));
+  release.resolve();
+  await Promise.all([first, duplicate]);
+  for (const pc of Object.values(h.options.pcsRef.current)) assert.equal(pc.senders[0].track.readyState, 'live');
+  assert.equal(grants.length, 1);
+  assert.equal(h.options.localVideoStreamRef.current, next);
+  assert.equal(h.options.screenStreamRef.current, display ? next : null);
+  assert.equal(original.track.readyState, 'ended');
+  for (const pc of Object.values(h.options.pcsRef.current)) assert.equal(pc.senders[0].track, next.track);
+});

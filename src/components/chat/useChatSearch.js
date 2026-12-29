@@ -8,6 +8,7 @@ import { clampMatchIndex, cycleMatchIndex, findMessageMatches, isFindShortcut } 
 export default function useChatSearch({ activeChat, scrollToMessage }) {
   const activeChatId = activeChat?.id;
   const triggerRef = useRef(null);
+  const inputRef = useRef(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
@@ -80,7 +81,14 @@ export default function useChatSearch({ activeChat, scrollToMessage }) {
       if (find) {
         if (activeChatId) {
           event.preventDefault();
-          setIsSearchOpen(true);
+          // The bar may already be open while the user is drafting a message.
+          // Repeated Find must move subsequent typing out of the composer.
+          if (inputRef.current) {
+            inputRef.current.focus({ preventScroll: true });
+            inputRef.current.select();
+          } else {
+            setIsSearchOpen(true);
+          }
         }
       } else {
         event.preventDefault();
@@ -103,6 +111,7 @@ export default function useChatSearch({ activeChat, scrollToMessage }) {
     handleNextMatch,
     handlePrevMatch,
     triggerRef,
+    inputRef,
     handleCloseSearch: closeSearch,
     handleToggleSearch,
   };

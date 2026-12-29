@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareMessages, getMessageCursor } from '../src/utils/messageCursor.ts';
+import { compareMessages, getMessageCursor, replaceMessageInOrder } from '../src/utils/messageCursor.ts';
 import { createHistorySnapshot, retainCachedMessage, staleArchiveIds } from '../src/utils/messageHistory.js';
 import { normalizeCachedMessage, denormalizeCachedMessage } from '../src/utils/indexedDbHelper.js';
 
@@ -57,4 +57,16 @@ test('archive replacement is bounded by the raw cursor and protects edits, new c
   assert.equal(retainCachedMessage(rows[0], { prunedIds }), false);
   assert.equal(retainCachedMessage(row('a', { isPending: true }), { prunedIds }), true);
   assert.equal(retainCachedMessage(row('bb'), { prunedIds }), true);
+});
+
+test('server confirmations relocate in either direction and preserve input and unmodified rows', () => {
+  const a = message('a'), b = message('b'), c = message('c');
+  const before = Object.freeze([a, b, c]);
+  const later = { ...a, createdAt: '2026-10-06T12:00:00.123457+00:00' };
+  const earlier = { ...c, createdAt: '2026-10-06T12:00:00.123455+00:00' };
+  assert.deepEqual(replaceMessageInOrder(before, 0, later), [b, c, later]);
+  assert.deepEqual(replaceMessageInOrder(before, 2, earlier), [earlier, a, b]);
+  const unchanged = { ...b, read: true };
+  const after = replaceMessageInOrder(before, 1, unchanged);
+  assert.deepEqual(after, [a, unchanged, c]); assert.equal(after[0], a); assert.equal(before[1], b);
 });

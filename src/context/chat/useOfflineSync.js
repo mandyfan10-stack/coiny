@@ -3,7 +3,7 @@ import { dataService } from '../../services/dataLayer';
 import { loadOfflineQueue, processOfflineQueueItem, isNetworkError } from '../../services/offlineQueue';
 import { getOfflineQueueEntry, putOfflineQueueEntry, readCachedOutboxConfirmation, settleOfflineQueueEntry } from '../../utils/indexedDbHelper';
 import { revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
-import { compareMessages } from '../../utils/messageCursor.ts';
+import { compareMessages, replaceMessageInOrder } from '../../utils/messageCursor.ts';
 
 const QUEUE_CHANGE_KEY = 'coiny-offline-queue-change';
 
@@ -23,7 +23,8 @@ function signalQueueChange() {
 function applyQueueStatus(chats, chatId, optimisticId, nextMessage) {
   return chats.map((chat) => {
     if (chat.id !== chatId) return chat;
-    const message = chat.messages.find((item) => item.id === optimisticId);
+    const index = chat.messages.findIndex((item) => item.id === optimisticId);
+    const message = chat.messages[index];
     if (!message) return nextMessage && !nextMessage.isOptimistic
       ? { ...chat, messages: [...chat.messages, nextMessage].sort(compareMessages) }
       : chat;
@@ -32,7 +33,7 @@ function applyQueueStatus(chats, chatId, optimisticId, nextMessage) {
     return {
       ...chat,
       messages: nextMessage
-        ? chat.messages.map((item) => item.id === optimisticId ? { ...item, ...nextMessage } : item)
+        ? replaceMessageInOrder(chat.messages, index, { ...message, ...nextMessage })
         : chat.messages.filter((item) => item.id !== optimisticId)
     };
   });
