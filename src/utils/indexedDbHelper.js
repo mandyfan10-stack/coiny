@@ -5,6 +5,7 @@ import {
   encryptOfflineQueuePayload,
   generateOfflineQueueKey
 } from './offlineQueueCrypto.js';
+import { canResolveUploadedMedia } from '../services/offlineQueueCore.js';
 import { compareMessages } from './messageCursor.ts';
 import { mergeRealtimeReadState } from './chatReadState.js';
 import { preferMessageBody } from './messageContent.ts';
@@ -357,8 +358,7 @@ export async function settleOfflineQueueEntry(userId, item, confirmed = null) {
   const enrichSettled = (row) => ({
     ...row,
     ...(clock ? { ...clock, ...('timestamp' in row ? { timestamp: clock.timestampIso } : {}) } : {}),
-    ...(item.hasOfflineMedia && typeof confirmed?.media === 'string' && confirmed.media && !confirmed.media.startsWith('blob:')
-      && (!row.media || (typeof row.media === 'string' && row.media.startsWith('blob:'))) ? { media: confirmed.media } : {})
+    ...(item.hasOfflineMedia && canResolveUploadedMedia(row.media, confirmed?.media) ? { media: confirmed.media } : {})
   });
   if (confirmed) {
     if (settled && String(confirmed.id) === cached.id) cache.put(enrichSettled(cached));

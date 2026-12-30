@@ -7,6 +7,7 @@ import StoryViewer from '../../src/components/StoryViewer';
 import { AuthContext } from '../../src/context/AuthContext';
 import { E2EEContext } from '../../src/context/E2EEContext';
 import { ChatContext } from '../../src/context/ChatContext';
+import { useOfflineSync } from '../../src/context/chat/useOfflineSync';
 import { useChatActions } from '../../src/context/chat/useChatActions';
 import { useChatDrafts } from '../../src/context/chat/useChatDrafts';
 import { useChatUiState } from '../../src/context/chat/useChatUiState';
@@ -18,6 +19,7 @@ import { renderAvatar } from '../../src/context/chat/renderAvatar';
 const self = { id: 'self', name: 'Алексей' };
 const peer = { id: 'peer', name: 'Анна' };
 const noop = () => {};
+const liveOutbox = new URLSearchParams(location.search).has('outbox');
 const initial = () => JSON.parse(localStorage.getItem('operations-messages') || 'null') || [
  { id: 'source', name: 'Разговор', type: 'group', createdBy: self.id, members: [self, peer], settings: {}, messages: [
  { id: 'one', senderId: self.id, senderName: self.name, text: 'Первое сообщение', timestamp: '2026-10-18T10:00:00Z' },
@@ -29,7 +31,13 @@ const initial = () => JSON.parse(localStorage.getItem('operations-messages') || 
 ];
 const control = { requests: [], acknowledged: 0, failSend: false, failEdit: false };
 window.__messageOperations = control;
-dataService.isLive = () => Boolean(control.realtimeEnabled);
+dataService.isLive = () => Boolean(control.realtimeEnabled || liveOutbox);
+if (liveOutbox) {
+ // Opening ChatArea can acknowledge its initial visible messages immediately.
+ // Keep these incidental RPCs inside the fixture, including the first render.
+ dataService.markMessagesAsRead = async () => true;
+ dataService.fetchUnreadChatCounts = async () => new Map();
+}
 const channels = new Set();
 supabase.channel = name => {
  const listeners = [];
@@ -85,7 +93,7 @@ function Harness() {
  };
  const typingChannel = useRef(null); const typingTimeouts = useRef({});
  const activeId = useRef(ui.activeChatId); activeId.current = ui.activeChatId;
- const [realtimeEnabled, setRealtimeEnabled] = useState(false);
+ const [realtimeEnabled, setRealtimeEnabled] = useState(liveOutbox);
  const [, setOnline] = useState(new Set()); const [typingStatuses, setTyping] = useState({});
  control.enableRealtime = sharedKey => {
   keys.current.source = sharedKey; control.realtimeEnabled = true;
@@ -95,16 +103,19 @@ function Harness() {
  const deletions = React.useMemo(createDeletionJournal, [user.id]);
  useChatRealtime({ currentUser: realtimeEnabled ? user : null, chats, realtimeChatIds: 'source', setChats,
   noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
-  fetchChats: noop, fetchStories: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
+  fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
   setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
  const activeChat = chats.find(chat => chat.id === ui.activeChatId);
+ const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, chats, setChats,
+  e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  const actions = useChatActions({ currentUser: user, chats, setChats, activeChatId: ui.activeChatId,
-  setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: async (item) => { setQueue((previous) => [...previous, item]); return true; },
+  setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: liveOutbox ? outbox.enqueueOfflineMessage : async (item) => { setQueue((previous) => [...previous, item]); return true; },
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  React.useEffect(() => { setActiveChatId('source'); }, [setActiveChatId]);
  React.useEffect(() => { localStorage.setItem('operations-messages', JSON.stringify(chats)); }, [chats]);
- control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = queue;
+ control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = liveOutbox ? outbox.offlineQueue : queue;
+ if (liveOutbox) control.sendAttachment = blob => actions.sendMessage('Подпись', null, null, blob, 'image');
  control.removeSaved = () => setChats(previous => previous.filter(chat => chat.id !== 'saved'));
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
   openSavedMessages: async (...args) => {

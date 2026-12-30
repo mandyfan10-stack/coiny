@@ -60,6 +60,28 @@ async function advancing(page, before) {
   }, { timeout: 8_000 }).toBe(true);
 }
 
+test('connected overlay catches up after a throttled minute without counting timer callbacks', async ({ page, browserName }) => {
+  await page.clock.install();
+  await open(page, '?overlay=A');
+  await page.getByRole('button', { name: 'Start A', exact: true }).click();
+  await expect(page.getByTestId('status-B')).toHaveText('incoming');
+  // The actual overlay intentionally covers the fixture controls on narrow screens.
+  await page.getByRole('button', { name: 'Accept B', exact: true }).evaluate(button => button.click());
+  const timer = page.locator('.call-header-timer-pill');
+  // Allow the same ICE/DTLS startup window as the other real-media scenarios.
+  await expect(timer).toHaveText(/^\d+:\d{2}$/, { timeout: 15_000 });
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+  const seconds = async () => {
+    const [minutes, seconds] = (await timer.textContent()).split(':').map(Number);
+    return 60 * minutes + seconds;
+  };
+  const initial = await seconds();
+  // Suspended tabs miss timer ticks; on resume timers fire at most once.
+  await page.clock.fastForward(65_000);
+  await expect.poll(seconds).toBeGreaterThanOrEqual(initial + 64);
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+});
+
 for (const [side, actionTitle] of [['A', 'Завершить звонок'], ['B', 'Ответить на звонок']]) {
   test(`leaving a ringing session stops the ${side === 'A' ? 'outgoing' : 'incoming'} overlay tone`, async ({ page }) => {
     await page.addInitScript(() => {

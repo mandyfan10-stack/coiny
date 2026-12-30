@@ -3,6 +3,7 @@ import { dataService } from '../../services/dataLayer';
 import { loadOfflineQueue, processOfflineQueueItem, isNetworkError } from '../../services/offlineQueue';
 import { getOfflineQueueEntry, putOfflineQueueEntry, readCachedOutboxConfirmation, settleOfflineQueueEntry } from '../../utils/indexedDbHelper';
 import { revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
+import { canResolveUploadedMedia } from '../../services/offlineQueueCore.js';
 import { compareMessages, replaceMessageInOrder } from '../../utils/messageCursor.ts';
 
 const QUEUE_CHANGE_KEY = 'coiny-offline-queue-change';
@@ -20,7 +21,7 @@ function signalQueueChange() {
   try { localStorage.setItem(QUEUE_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage disabled */ }
 }
 
-function applyQueueStatus(chats, chatId, optimisticId, nextMessage) {
+function applyQueueStatus(chats, chatId, optimisticId, nextMessage, uploadedItem) {
   return chats.map((chat) => {
     if (chat.id !== chatId) return chat;
     const index = chat.messages.findIndex((item) => item.id === optimisticId);
@@ -29,7 +30,17 @@ function applyQueueStatus(chats, chatId, optimisticId, nextMessage) {
       ? { ...chat, messages: [...chat.messages, nextMessage].sort(compareMessages) }
       : chat;
     // Do not turn a realtime-confirmed row back into a pending/failed bubble.
-    if (!message.isPending && !message.isOptimistic && !message.isFailed) return chat;
+    if (!message.isPending && !message.isOptimistic && !message.isFailed) {
+      // The sender's Realtime echo retains its pending preview. Before that
+      // blob URL is revoked, adopt only the stable upload reference; do not
+      // reapply the old outbox caption, read state, metadata or ordering.
+      if (!uploadedItem?.hasOfflineMedia || nextMessage?.id !== optimisticId
+        || message.senderId !== uploadedItem.senderId || nextMessage.senderId !== uploadedItem.senderId
+        || !canResolveUploadedMedia(message.media, nextMessage.media)) return chat;
+      const messages = chat.messages.slice();
+      messages[index] = { ...message, media: nextMessage.media };
+      return { ...chat, messages };
+    }
     return {
       ...chat,
       messages: nextMessage
@@ -102,7 +113,7 @@ export function useOfflineSync({
         if (!isCurrentSession()) return oldChats;
         return previous.reduce((nextChats, item) => {
           const persisted = byId.get(item.queueId);
-          if (!persisted) return applyQueueStatus(nextChats, item.chatId, item.optimisticId, confirmed.get(item.queueId));
+          if (!persisted) return applyQueueStatus(nextChats, item.chatId, item.optimisticId, confirmed.get(item.queueId), item);
           if (persisted.isFailed === item.isFailed) return nextChats;
           return applyQueueStatus(nextChats, item.chatId, item.optimisticId, {
             isFailed: Boolean(persisted.isFailed), isPending: !persisted.isFailed, isOptimistic: true
@@ -233,7 +244,7 @@ export function useOfflineSync({
           signalQueueChange();
           if (!isCurrentSession()) return true;
           updateQueue((previous) => previous.filter((entry) => entry.queueId !== item.queueId));
-          setChats((previous) => applyQueueStatus(previous, item.chatId, item.optimisticId, confirmed));
+          setChats((previous) => applyQueueStatus(previous, item.chatId, item.optimisticId, confirmed, item));
           revokeManagedObjectUrl(`offline:${item.optimisticId}`);
           return false;
         });

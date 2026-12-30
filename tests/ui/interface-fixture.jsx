@@ -65,6 +65,16 @@ const initialChats = [
   chat('long', 'Обсуждение дизайна с очень длинным названием', 'group', [message('long-last', 'Все материалы в закреплённом сообщении', oleg, 0)])
 ];
 
+// Exercise the real chat action while controlling only its asynchronous storage boundary.
+const creationResults = [];
+if (surface === 'pending-creation') {
+  dataService.isLive = () => false;
+  dataService.createChat = (_owner, name, type) => new Promise(resolve => {
+    requests.push({ kind: 'createChat', name, type });
+    creationResults.push(ok => resolve(ok ? chat('created-' + type, name, type) : null));
+  });
+}
+
 function Harness() {
   const [currentUser, setCurrentUser] = useState({ ...self, has_e2ee: surface === 'unlock' });
   const [chats, setChats] = useState(initialChats);
@@ -92,6 +102,7 @@ function Harness() {
     viewStory: setActiveStoryId, deleteStory: () => setActiveStoryId(null),
     createChat: async (name, type, members = []) => { requests.push({ kind: 'createChat', name, type, members: members.map(user => user.id) }); return { id: 'created' }; }, importStickerPack: noop,
     deleteChat: noop, clearChatMessages: noop, updateChatAvatar: noop, updateChatSettings: noop, addMemberToChat: addMember, toggleMemberRole: noop, openUserProfile: noop,
+    ...(surface === 'pending-creation' ? { createChat: actions.createChat } : {}),
     ...(surface === 'group-preferences' ? { deleteChat: actions.deleteChat, updateChatSettings: actions.updateChatSettings } : {}),
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
     openSavedMessages: () => ui.setActiveChatId('saved'),
@@ -106,7 +117,7 @@ function Harness() {
     retryCallConnection: noop, toggleCallVideo: noop, toggleCallScreenShare: noop, toggleVoiceEnhancement: noop,
     groupCallParticipants: [], clearMediaError: noop, voiceEnhancementEnabled: false };
   window.__interfaceTest = { select: ui.setActiveChatId, setTheme: ui.setTheme, setDark: ui.setIsDarkMode, setChats, setUser: setCurrentUser, respondToMemberRequest: result => memberResponses.shift()?.(result),
-    openSettings: ui.openSettings, openInfo: () => ui.setIsInfoOpen(true), startCall, setCallState, openStory: () => setActiveStoryId('anna-story'), requests };
+    settleCreation: ok => creationResults.shift()?.(ok), openSettings: ui.openSettings, openInfo: () => ui.setIsInfoOpen(true), startCall, setCallState, openStory: () => setActiveStoryId('anna-story'), requests };
   React.useEffect(() => {
     if (!new URLSearchParams(location.search).has('list')) setActiveChatId('design');
   }, [setActiveChatId]);
@@ -123,7 +134,7 @@ function Harness() {
             <div className={`app-container${activeChat ? ' active-chat-selected' : ''}`}><Sidebar /><ChatArea /><ChatInfo /></div>
             <MainMenuDrawer />
             {ui.isSettingsOpen && <SettingsModal />}
-            {ui.isNewChatOpen && <NewChatModal />}
+            <NewChatModal />
             {ui.isCreateStoryOpen && <CreateStoryModal />}
             <StoryViewer />
             <E2EESetupModal />

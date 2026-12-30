@@ -69,7 +69,7 @@ export default function CallOverlay() {
   const [isCompact, setIsCompact] = useState(getIsCompactViewport);
   const [elapsed, setElapsed] = useState(0);
   const [isVideoContain, setIsVideoContain] = useState(false);
-  const connectSoundPlayedRef = useRef(false);
+  const callClockRef = useRef(null);
   const acceptBtnRef = useRef(null);
   const rejectBtnRef = useRef(null);
   const sizeToggleRef = useRef(null);
@@ -156,29 +156,36 @@ export default function CallOverlay() {
     return undefined;
   }, [callState.status]);
 
-  // Connection cues + local duration tick (C9: no setCallState duration++)
+  // The timer only repaints. Throttled or suspended tabs may skip interval
+  // callbacks, so derive duration from connected segments of the monotonic clock.
   useEffect(() => {
     if (callState.status !== 'connected') {
-      connectSoundPlayedRef.current = false;
+      callClockRef.current = null;
+      if (callState.status === 'ended') playCallDisconnect();
+      return undefined;
     }
-    if (callState.status === 'connected') {
-      if (callState.webrtcState === 'connected') {
-        if (!connectSoundPlayedRef.current) {
-          playCallConnect();
-          connectSoundPlayedRef.current = true;
-          setElapsed(0);
-        }
-        const timer = setInterval(() => setElapsed((s) => s + 1), 1000);
-        return () => {
-          clearInterval(timer);
-        };
-      }
-    } else if (callState.status === 'ended') {
-      playCallDisconnect();
+    if (!callClockRef.current || callClockRef.current.callId !== callState.callId) {
+      callClockRef.current = { callId: callState.callId, connectedMs: 0, playedCue: false };
     }
-
-    return undefined;
-  }, [callState.status, callState.webrtcState]);
+    if (callState.webrtcState !== 'connected') return undefined;
+    const clock = callClockRef.current;
+    if (!clock.playedCue) {
+      playCallConnect();
+      clock.playedCue = true;
+    }
+    const previousMs = clock.connectedMs;
+    const started = performance.now();
+    const connectedMs = () => previousMs + (performance.now() - started);
+    const refresh = () => setElapsed(Math.floor(connectedMs() / 1000));
+    refresh();
+    const timer = setInterval(refresh, 1000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      clock.connectedMs = connectedMs();
+    };
+  }, [callState.status, callState.webrtcState, callState.callId]);
 
   useEffect(() => {
     if (localVideoRef.current && localVideoStream) {

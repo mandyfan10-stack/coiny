@@ -667,3 +667,46 @@ for (const key of ['Enter', 'Escape']) {
     else await expect(counter).not.toHaveText(before);
   });
 }
+
+for (const earlierSucceeded of [true, false]) {
+  test(`late managed chat ${earlierSucceeded ? 'success' : 'failure'} cannot take over a newer creation dialog`, async ({ page }) => {
+    await ready(page, '?list&surface=pending-creation');
+    const start = async title => {
+      await page.locator('.sidebar-menu-trigger').click();
+      await page.getByRole('button', { name: title, exact: true }).click();
+      return page.getByRole('dialog', { name: title, exact: true });
+    };
+    const first = await start('Создать группу');
+    await first.locator('#groupName').fill('Старая группа');
+    await first.getByRole('button', { name: 'Создать группу' }).click();
+    await expect(first.getByRole('button', { name: 'Создание...' })).toBeDisabled();
+    await first.getByRole('button', { name: 'Закрыть создание чата' }).click();
+
+    const next = await start('Создать канал');
+    await next.locator('#channelName').fill('Новый канал');
+    if (!earlierSucceeded) await next.getByRole('button', { name: 'Создать канал' }).click();
+
+    await page.evaluate(ok => window.__interfaceTest.settleCreation(ok), earlierSucceeded);
+    if (earlierSucceeded) {
+      // The server accepted the group: it belongs in the list, but must not take focus.
+      await expect(page.locator('[data-chat-id="created-group"]')).toHaveCount(1);
+      await expect(next.locator('#channelName')).toHaveValue('Новый канал');
+      await expect(page.locator('.app-container')).not.toHaveClass(/active-chat-selected/);
+      await next.getByRole('button', { name: 'Создать канал' }).click();
+    } else {
+      await expect(next.getByText('Не удалось создать группу. Повторите попытку.')).toHaveCount(0);
+      await expect(next.getByRole('button', { name: 'Создание...' })).toBeDisabled();
+      // A failure from the current attempt, on the other hand, is displayed and retryable.
+      await page.evaluate(() => window.__interfaceTest.settleCreation(false));
+      await expect(next.getByRole('alert')).toHaveText('Не удалось создать канал. Повторите попытку.');
+      await expect(next.locator('#channelName')).toHaveValue('Новый канал');
+      await next.getByRole('button', { name: 'Создать канал' }).click();
+    }
+    await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+    await expect(next).toBeHidden();
+    await expect(page.locator('.app-container')).toHaveClass(/active-chat-selected/);
+    await expect(page.locator('[data-chat-id="created-channel"]')).toHaveCount(1);
+    await expect(page.locator('.chat-header-title')).toHaveText('Новый канал');
+    expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').map(r => r.type))).toEqual(earlierSucceeded ? ['group', 'channel'] : ['group', 'channel', 'channel']);
+  });
+}

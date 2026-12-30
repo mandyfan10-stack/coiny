@@ -998,3 +998,87 @@ for (const receipt of ['insert response', 'realtime echo']) {
   },own)).toEqual([day+'123001Z',day+'123Z',[own,'000-peer'],day+'123Z']);
  });
 }
+
+for (const mediaState of ['preview', 'missing', 'newer permanent']) {
+ test(`realtime-confirmed offline image: ${mediaState} on late settlement in both open tabs`, async ({ page, context, baseURL }) => {
+  const localOrigin = new URL(baseURL).origin;
+  await context.route(/^https?:/, route => new URL(route.request().url()).origin === localOrigin ? route.continue() : route.abort());
+  // Synthetic Storage transport serves an actual PNG; every outbox, Realtime,
+  // receipt, cache and image rendering operation below uses the app's code.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0c8AAAAASUVORK5CYII=';
+  const init = async tab => {
+   await tab.goto(fixture + '?outbox');
+   await expect(input(tab)).toBeVisible();
+   await expect.poll(() => tab.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+   await tab.evaluate(async png => {
+    const { supabase } = await import('/src/supabaseClient.js');
+    const c = window.__messageOperations;
+    c.png = new Blob([Uint8Array.from(atob(png), ch => ch.charCodeAt(0))], { type: 'image/png' });
+    c.uploads = [];
+    // The test sender and receiver share one synthetic bucket. Never use hosted Storage.
+    supabase.storage.from = bucket => ({
+     upload: async (path, blob) => { c.uploads.push([bucket, path, blob.size]); return { error:null }; },
+     download: async () => ({ data:c.png, error:null })
+    });
+   }, png);
+  };
+  await init(page);
+  await page.evaluate(() => {
+   Object.defineProperty(navigator, 'onLine', { configurable:true, get:() => false });
+   window.dispatchEvent(new Event('offline'));
+   window.__messageOperations.holdSend = true;
+  });
+  const id = await page.evaluate(() => window.__messageOperations.sendAttachment(window.__messageOperations.png));
+  const image = tab => tab.locator(`[data-message-id="${id}"] img.bubble-media`);
+  const row = tab => tab.evaluate(id => window.__messageOperations.chats[0].messages.find(m => m.id === id), id);
+  const preview = (await row(page)).media;
+  expect(preview).toMatch(/^blob:/);
+  await expect(image(page)).toHaveJSProperty('naturalWidth', 1);
+  await page.evaluate(() => {
+   Object.defineProperty(navigator, 'onLine', { configurable:true, get:() => true });
+   window.dispatchEvent(new Event('online'));
+  });
+  await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+  const media = await page.evaluate(() => window.__messageOperations.requests.find(r => r.kind === 'send').media);
+  expect(media).toBe(`storage://chat-attachments/source/self/msg_${id}.png`);
+  const peer = await context.newPage();
+  try {
+   // Sender holds the outbox lock; second tab sees the pending ID and will observe
+   // completion from storage events, not submit its own copy of this message.
+   await peer.routeWebSocket(/.*/, () => {});
+   await init(peer);
+   await expect.poll(() => peer.evaluate(() => window.__messageOperations.queue.length)).toBe(1);
+   const newer = 'storage://chat-attachments/source/self/newer.png';
+   const created = '2026-10-19T10:00:00.123456Z', edited = '2026-10-19T10:01:00Z';
+   for (const tab of [page, peer]) {
+    const packet = { id, chat_id:'source', sender_id:'self', text:'Подпись', media, created_at:created };
+    await tab.evaluate(packet => window.__messageOperations.emit('messages','INSERT',packet), packet);
+    await expect.poll(async () => (await row(tab)).isPending).toBe(false);
+    // The sender's local preview wins in the initial echo. Later edits can
+    // have no media or an already canonical, different reference.
+    expect((await row(tab)).media).toBe(preview);
+    if (mediaState !== 'preview') {
+     await tab.evaluate(packet => window.__messageOperations.emit('messages','UPDATE',packet),
+      { ...packet, text:'Новая подпись', media: mediaState === 'missing' ? null : newer, edited_at:edited });
+     await expect.poll(async () => (await row(tab)).text).toBe('Новая подпись');
+    }
+    await tab.evaluate(id => window.__messageOperations.emit('message_reads','INSERT',{ message_id:id, profile_id:'peer' }), id);
+    await expect.poll(async () => (await row(tab)).reads).toContain('peer');
+   }
+   await page.evaluate(() => { window.__messageOperations.confirmedAt = '2026-10-19T10:00:00.123456Z'; window.__messageOperations.releaseSend(); });
+   const expectedMedia = mediaState === 'newer permanent' ? newer : media;
+   for (const tab of [page, peer]) {
+    await expect.poll(() => tab.evaluate(() => window.__messageOperations.queue.length)).toBe(0);
+    await expect.poll(async () => (await row(tab)).media).toBe(expectedMedia);
+    const settled = await row(tab);
+    expect(settled.reads).toContain('peer');
+    expect(settled.createdAt).toBe(created);
+    if (mediaState !== 'preview') expect([settled.text, settled.editedAt]).toEqual(['Новая подпись',edited]);
+    await expect(image(tab)).toHaveJSProperty('naturalWidth',1);
+    expect(await image(tab).getAttribute('src')).not.toBe(preview);
+   }
+   expect(await page.evaluate(() => window.__messageOperations.uploads.length)).toBe(1);
+   expect(await peer.evaluate(() => window.__messageOperations.requests.filter(x => x.kind === 'send').length)).toBe(0);
+  } finally { await peer.close(); }
+ });
+}

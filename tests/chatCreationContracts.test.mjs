@@ -14,8 +14,8 @@ test('group and channel creation is atomic', () => {
 });
 
 test('creation modal stays open until the request succeeds', () => {
-  assert.match(modal, /if \(chat\) setIsNewChatOpen\(false\)/);
-  assert.match(modal, /setCreateError\('Не удалось создать группу/);
+  assert.match(modal, /if \(chat\) \{\s*setActiveChatId\(chat\.id\);\s*setIsNewChatOpen\(false\)/);
+  assert.match(modal, /else setCreateError\(errorText\)/);
   assert.match(modal, /creating \? 'Создание\.\.\.'/);
 });
 
@@ -30,7 +30,7 @@ test('channel creation cannot leave the modal in an endless loading state', () =
   assert.match(chatService, /const controller = new AbortController\(\)/);
   assert.match(chatService, /setTimeout\(\(\) => controller\.abort\(\), 15000\)/);
   assert.match(chatService, /\.rpc\('create_managed_chat'[\s\S]*?\.abortSignal\(controller\.signal\)/);
-  assert.match(modal, /finally \{\s*setCreating\(false\)/);
+  assert.match(modal, /finally \{\s*if \(pendingCreation\.current === request\) \{\s*pendingCreation\.current = null;\s*setCreating\(false\)/);
 });
 
 test('successful managed chat creation does not wait for a full chat-list refresh', () => {

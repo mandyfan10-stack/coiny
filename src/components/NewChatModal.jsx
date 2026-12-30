@@ -2,7 +2,7 @@ import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import NewChatProfileSearch from './NewChatProfileSearch';
 import './NewChatModal.css';
-import React, { useState, useEffect, useRef, useId } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useId } from 'react';
 import { useChat } from '../context/ChatContext';
 import { X, Users } from 'lucide-react';
 
@@ -12,6 +12,7 @@ export default function NewChatModal() {
     isNewChatOpen,
     setIsNewChatOpen,
     createChat,
+    setActiveChatId,
     setIsInfoOpen,
     currentUser,
     newChatModalTab,
@@ -26,16 +27,17 @@ export default function NewChatModal() {
   // States for inviting members
   const [selectedMembers, setSelectedMembers] = useState([]);
 
-  // Clean form when modal closes/opens or tab changes
-  useEffect(() => {
-    if (!isNewChatOpen) {
-      setGroupName('');
-      setChannelName('');
-      setSelectedMembers([]);
-      setCreating(false);
-      setCreateError('');
-    }
-  }, [isNewChatOpen, newChatModalTab]);
+  // Dismissing a dialog doesn't cancel an accepted creation. Its result may update
+  // the chat list, but only the visit that submitted it may navigate or change the form.
+  const pendingCreation = useRef(null);
+  useLayoutEffect(() => {
+    setGroupName('');
+    setChannelName('');
+    setSelectedMembers([]);
+    setCreating(false);
+    setCreateError('');
+    return () => { pendingCreation.current = null; };
+  }, [isNewChatOpen, newChatModalTab, currentUser?.id]);
 
   const dialogRef = useRef(null);
   const titleId = useId();
@@ -86,31 +88,30 @@ export default function NewChatModal() {
     }
   };
 
-  const handleCreateGroupSubmit = async (e) => {
+  const handleManagedSubmit = async (e) => {
     e.preventDefault();
-    if (!groupName.trim() || creating) return;
+    const isGroup = newChatModalTab === 'group';
+    const name = (isGroup ? groupName : channelName).trim();
+    if (!name || pendingCreation.current) return;
+    const request = Symbol();
+    pendingCreation.current = request;
     setCreating(true);
     setCreateError('');
+    const errorText = isGroup ? 'Не удалось создать группу. Повторите попытку.' : 'Не удалось создать канал. Повторите попытку.';
     try {
-      const chat = await createChat(groupName.trim(), 'group', selectedMembers);
-      if (chat) setIsNewChatOpen(false);
-      else setCreateError('Не удалось создать группу. Повторите попытку.');
+      const chat = await createChat(name, newChatModalTab, selectedMembers, { activate: false, throwOnError: true });
+      if (pendingCreation.current !== request) return;
+      if (chat) {
+        setActiveChatId(chat.id);
+        setIsNewChatOpen(false);
+      } else setCreateError(errorText);
+    } catch {
+      if (pendingCreation.current === request) setCreateError(errorText);
     } finally {
-      setCreating(false);
-    }
-  };
-
-  const handleCreateChannelSubmit = async (e) => {
-    e.preventDefault();
-    if (!channelName.trim() || creating) return;
-    setCreating(true);
-    setCreateError('');
-    try {
-      const chat = await createChat(channelName.trim(), 'channel', selectedMembers);
-      if (chat) setIsNewChatOpen(false);
-      else setCreateError('Не удалось создать канал. Повторите попытку.');
-    } finally {
-      setCreating(false);
+      if (pendingCreation.current === request) {
+        pendingCreation.current = null;
+        setCreating(false);
+      }
     }
   };
 
@@ -134,7 +135,7 @@ export default function NewChatModal() {
 
         {/* Body */}
         <div className="new-chat-body">
-          {createError && <div className="auth-error-alert">{createError}</div>}
+          {createError && <div className="auth-error-alert" role="alert">{createError}</div>}
           {newChatModalTab === 'personal' && (
             <div className="personal-chat-search">
               {isNewChatOpen && <NewChatProfileSearch key={currentUser.id}
@@ -143,7 +144,7 @@ export default function NewChatModal() {
           )}
 
           {newChatModalTab === 'group' && (
-            <form onSubmit={handleCreateGroupSubmit} className="group-chat-create-form">
+            <form onSubmit={handleManagedSubmit} className="group-chat-create-form">
               <div className="input-group">
                 <label htmlFor="groupName">Название группового чата *</label>
                 <input
@@ -170,7 +171,7 @@ export default function NewChatModal() {
           )}
 
           {newChatModalTab === 'channel' && (
-            <form onSubmit={handleCreateChannelSubmit} className="group-chat-create-form">
+            <form onSubmit={handleManagedSubmit} className="group-chat-create-form">
               <div className="input-group">
                 <label htmlFor="channelName">Название канала *</label>
                 <input

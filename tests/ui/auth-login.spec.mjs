@@ -138,3 +138,70 @@ test('real SDK accepted login with a profile error offers retry without exposing
   await expect(page.getByTestId('owner')).toHaveText(user.id);
   expect(control.requests.filter(row => row.path.endsWith('/token'))).toHaveLength(1);
 });
+
+for (const mode of ['login', 'signup']) {
+  test(`pending ${mode} stays on its own form until the real SDK settles`, async ({ page }) => {
+    const isLogin = mode === 'login';
+    const current = page.getByRole('tab', { name: isLogin ? 'Вход' : 'Регистрация', exact: true });
+    const other = page.getByRole('tab', { name: isLogin ? 'Регистрация' : 'Вход', exact: true });
+    const forgot = page.getByRole('button', { name: 'Забыли пароль?' });
+    await page.routeWebSocket(/.*/, () => {});
+    let settle;
+    const pending = new Promise(resolve => { settle = resolve; });
+    await page.route(/\/auth\/v1\/(token|signup)(?:\?|$)/, async route => {
+      const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+      await pending;
+      await route.fulfill({ status: 429, headers, json: { code: 'over_request_rate_limit', msg: 'Too many requests' } });
+    });
+    try {
+      await page.goto(fixture);
+      if (!isLogin) await current.click();
+      await page.locator(isLogin ? '#loginIdentifier' : '#username').fill(isLogin ? user.email : 'sample_registration');
+      await page.locator('#password').fill('Synthetic#Password23');
+      const sent = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === (isLogin ? '/auth/v1/token' : '/auth/v1/signup'));
+      await page.locator('button[type=submit]').click();
+      await sent;
+      // Native click (unlike dispatchEvent) honors disabled and never waits for the response.
+      await other.evaluate(button => button.click());
+      await expect(current).toHaveAttribute('aria-selected', 'true');
+      await expect(other).toBeDisabled();
+      if (isLogin) {
+        await forgot.evaluate(button => button.click());
+        await expect(forgot).toBeDisabled();
+        await expect(page.locator('#loginIdentifier')).toBeVisible();
+        await expect(page.getByRole('checkbox', { name: 'Запомнить меня' })).toBeDisabled();
+      }
+    } finally { settle(); }
+    await expect(page.locator('.auth-error-alert')).toContainText('Слишком много');
+    await expect(other).toBeEnabled();
+    await other.click();
+    await expect(page.locator('.auth-error-alert')).toHaveCount(0);
+    await expect(other).toHaveAttribute('aria-selected', 'true');
+  });
+}
+
+test('switching account forms preserves identifiers but never carries a revealed password into the other form', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await page.goto(fixture);
+  const signin = page.getByRole('tab', { name: 'Вход', exact: true });
+  const signup = page.getByRole('tab', { name: 'Регистрация', exact: true });
+  const password = page.locator('#password');
+  await page.locator('#loginIdentifier').fill(user.email);
+  await password.fill('SyntheticLogin#01');
+  await page.getByRole('button', { name: 'Показать пароль' }).click();
+  await signin.click();
+  await expect(password).toHaveValue('SyntheticLogin#01');
+  await signup.click();
+  await expect(password).toHaveValue('');
+  await expect(password).toHaveAttribute('type', 'password');
+  await page.locator('#username').fill('sample_registration');
+  await password.fill('SyntheticRegistration#02');
+  await page.getByRole('button', { name: 'Показать пароль' }).click();
+  await signin.click();
+  await expect(page.locator('#loginIdentifier')).toHaveValue(user.email);
+  await expect(password).toHaveValue('');
+  await expect(password).toHaveAttribute('type', 'password');
+  await signup.click();
+  await expect(page.locator('#username')).toHaveValue('sample_registration');
+});

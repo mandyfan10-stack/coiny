@@ -158,9 +158,17 @@ export default function AuthScreen() {
     }
   };
 
+  const switchAccountForm = (login) => {
+    if (login === isLogin) return;
+    setIsLogin(login);
+    setPassword('');
+    setShowPassword(false);
+    setErrorMsg('');
+  };
+
   const handleDemoLogin = async () => {
     if (!canUseLocalDemo || loading) return;
-    setIsLogin(true);
+    switchAccountForm(true);
     setLoading(true);
     setErrorMsg('');
     try {
@@ -233,8 +241,7 @@ export default function AuthScreen() {
         if (error) {
           setErrorMsg(error.message || 'Ошибка при регистрации. Возможно, имя пользователя уже занято.');
         } else {
-          setIsLogin(true);
-          setPassword('');
+          switchAccountForm(true);
           setErrorMsg('Регистрация успешна! Теперь вы можете войти в систему.');
         }
       }
@@ -288,10 +295,8 @@ export default function AuthScreen() {
                     role="tab"
                     aria-selected={isLogin}
                     className={`auth-tab ${isLogin ? 'active' : ''}`}
-                    onClick={() => {
-                      setIsLogin(true);
-                      setErrorMsg('');
-                    }}
+                    disabled={loading}
+                    onClick={() => switchAccountForm(true)}
                   >
                     <LogIn size={15} />
                     <span>Вход</span>
@@ -301,10 +306,8 @@ export default function AuthScreen() {
                     role="tab"
                     aria-selected={!isLogin}
                     className={`auth-tab ${!isLogin ? 'active' : ''}`}
-                    onClick={() => {
-                      setIsLogin(false);
-                      setErrorMsg('');
-                    }}
+                    disabled={loading}
+                    onClick={() => switchAccountForm(false)}
                   >
                     <UserPlus size={15} />
                     <span>Регистрация</span>
@@ -441,6 +444,7 @@ export default function AuthScreen() {
                         <input
                           type="checkbox"
                           checked={rememberMe}
+                          disabled={loading}
                           onChange={(e) => setRememberMe(e.target.checked)}
                         />
                         <span>Запомнить меня</span>
@@ -448,6 +452,7 @@ export default function AuthScreen() {
                       <button
                         type="button"
                         className="auth-forgot-password-link"
+                        disabled={loading}
                         onClick={() => {
                           setIsResetPassword(true);
                           setErrorMsg('');

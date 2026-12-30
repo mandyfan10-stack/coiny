@@ -57,3 +57,14 @@ export function createOfflineQueueItem({
     isFailed: false
   };
 }
+
+/**
+ * A late upload only fills an unresolved attachment. A newer permanent media
+ * reference (e.g. from Realtime) wins in both the open chat and durable history.
+ * @param {unknown} current
+ * @param {unknown} uploaded
+ */
+export function canResolveUploadedMedia(current, uploaded) {
+  return typeof uploaded === 'string' && uploaded.length > 0 && !uploaded.startsWith('blob:')
+    && (!current || (typeof current === 'string' && current.startsWith('blob:')));
+}
