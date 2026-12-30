@@ -70,8 +70,9 @@ const creationResults = [];
 if (surface === 'pending-creation') {
   dataService.isLive = () => false;
   dataService.createChat = (_owner, name, type) => new Promise(resolve => {
-    requests.push({ kind: 'createChat', name, type });
-    creationResults.push(ok => resolve(ok ? chat('created-' + type, name, type) : null));
+    const label = type === 'personal' ? name.display_name || name.username : name;
+    requests.push({ kind: 'createChat', name: label, type });
+    creationResults.push(ok => resolve(ok ? chat('created-' + type, label, type) : null));
   });
 }
 

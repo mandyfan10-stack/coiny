@@ -379,24 +379,38 @@ export async function saveOfflineAttachment(optimisticId, blob, userId = 'anonym
   const context = `attachment:${userContext(userId)}:${optimisticId}`;
   const encryptedBlob = await encryptOfflineAttachment(blob, await getLocalCryptoKey(), context);
   assertDatabaseGeneration(generation);
-  await putStoreValue(ATTACHMENT_STORE_NAME, optimisticId, {
-    version: 1,
-    blob: encryptedBlob,
+  const metadata = {
     mimeType: blob.type || 'application/octet-stream',
     size: blob.size,
     userId: userContext(userId)
-  });
+  };
+  try {
+    // Keep the existing format readable by older open tabs wherever it works.
+    await putStoreValue(ATTACHMENT_STORE_NAME, optimisticId, { ...metadata, version: 1, blob: encryptedBlob });
+  } catch (error) {
+    // Some WebKit storage modes support ArrayBuffer but cannot serialize a
+    // Blob into an object store. Do not retry quota, abort, or other failures.
+    if (error?.name !== 'DataCloneError'
+        && !(error?.name === 'UnknownError' && /\bblob\b/i.test(error.message))) throw error;
+    assertDatabaseGeneration(generation);
+    const bytes = await encryptedBlob.arrayBuffer();
+    assertDatabaseGeneration(generation);
+    await putStoreValue(ATTACHMENT_STORE_NAME, optimisticId, { ...metadata, version: 2, bytes });
+  }
 }
 
 export async function getOfflineAttachment(optimisticId, userId = 'anonymous') {
   const record = await getStoreValue(ATTACHMENT_STORE_NAME, optimisticId);
   if (!record) return null;
   if (record instanceof Blob) return record; // Legacy plaintext record; rewritten on next enqueue.
-  if (record.version !== 1 || !(record.blob instanceof Blob)) return null;
   if (record.userId !== userContext(userId)) return null;
+  const encryptedBlob = record.version === 1 && record.blob instanceof Blob ? record.blob
+    : record.version === 2 && record.bytes instanceof ArrayBuffer ? new Blob([record.bytes])
+    : null;
+  if (!encryptedBlob) return null;
   const context = `attachment:${record.userId}:${optimisticId}`;
   return decryptOfflineAttachment(
-    record.blob,
+    encryptedBlob,
     await getLocalCryptoKey(),
     record.mimeType,
     context

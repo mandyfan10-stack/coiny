@@ -6,7 +6,7 @@ import Button from './ui/Button';
 import SearchField from './ui/SearchField';
 
 // Both the new-DM picker and member invites use the same search lifecycle.
-export default function NewChatProfileSearch({ accountId, renderAvatar, onOpen, members, setMembers }) {
+export default function NewChatProfileSearch({ accountId, renderAvatar, onOpen, members, setMembers, busy = false }) {
   const invite = Boolean(members);
   const inputRef = useRef(null);
   const [query, setQuery] = useState('');
@@ -54,7 +54,7 @@ export default function NewChatProfileSearch({ accountId, renderAvatar, onOpen, 
     </div>}
     <SearchField label="Поиск пользователей" className="search-container modal-search" inputRef={inputRef}
       placeholder={invite ? 'Поиск пользователей по имени...' : 'Введите имя или никнейм пользователя...'}
-      value={query} onChange={event => updateQuery(event.target.value)}
+      value={query} disabled={busy} onChange={event => updateQuery(event.target.value)}
       onKeyDown={event => {
         // This is a lookup inside a creation form. Enter must not create the chat.
         if (invite && event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
@@ -72,7 +72,7 @@ export default function NewChatProfileSearch({ accountId, renderAvatar, onOpen, 
         {done.profiles.map(user => {
           const selected = invite && members.some(member => member.id === user.id);
           const Marker = selected ? CheckSquare : Square;
-          return <button type="button" key={user.id} aria-pressed={invite ? selected : undefined}
+          return <button type="button" key={user.id} disabled={busy} aria-pressed={invite ? selected : undefined}
             className={`search-user-item${selected ? ' selected' : ''}`}
             onClick={() => invite ? toggleMember(user) : onOpen(user)}>
             <div className="chat-avatar">{renderAvatar(user.avatar, personAvatarFallback(user))}</div>

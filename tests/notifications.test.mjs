@@ -70,6 +70,33 @@ test('foreground tabs and denied notification permissions stay silent', async t 
   assert.equal(notifications.length, 0);
 });
 
+test('returning to Coiny before worker readiness cancels the queued notification', async t => {
+  let ready;
+  const notifications = browser(t, new Promise(resolve => { ready = resolve; }));
+  const shown = [];
+  const pending = showIncomingNotification({ data: target });
+  document.hidden = false;
+  ready({ showNotification: async (...args) => shown.push(args) });
+  assert.equal(await pending, null);
+  assert.deepEqual(shown, []);
+  assert.deepEqual(notifications, []);
+});
+
+test('returning to Coiny during a failed worker display suppresses its desktop fallback', async t => {
+  let fail, started;
+  const displaying = new Promise(resolve => { started = resolve; });
+  const result = new Promise((_, reject) => { fail = reject; });
+  const notifications = browser(t, Promise.resolve({
+    showNotification: () => { started(); return result; }
+  }));
+  const pending = showIncomingNotification({ data: target });
+  await displaying;
+  document.hidden = false;
+  fail(new Error('worker display unavailable'));
+  assert.equal(await pending, null);
+  assert.deepEqual(notifications, []);
+});
+
 test('notification navigation requires the recipient account and an existing chat', () => {
   assert.equal(canOpenNotificationTarget(target, 'bob', [{ id: target.chatId }]), false);
   assert.equal(canOpenNotificationTarget(target, 'alice', []), false);

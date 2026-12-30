@@ -710,3 +710,41 @@ for (const earlierSucceeded of [true, false]) {
     expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').map(r => r.type))).toEqual(earlierSucceeded ? ['group', 'channel'] : ['group', 'channel', 'channel']);
   });
 }
+
+async function openPendingPersonal(page) {
+  await ready(page, '?list&surface=pending-creation');
+  await page.getByRole('button', { name: /^(Новый|Создать) чат$/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Новый чат' });
+  await picker.getByRole('searchbox').fill('anna');
+  await picker.getByRole('button', { name: /Анна.*@anna/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').length)).toBe(1);
+  return picker;
+}
+
+test('cancelled personal chat opening cannot replace a different conversation when it settles', async ({ page }) => {
+  await openPendingPersonal(page);
+  // Escape also works if a fast transition has already dismissed the picker.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-chat-id="design"]').click();
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(page.locator('[data-chat-id="created-personal"]')).toHaveCount(1);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  await expect(page.locator('.chat-info.open')).toHaveCount(0);
+});
+
+test('failed personal chat opening keeps the selected search available for a single retry', async ({ page }) => {
+  const picker = await openPendingPersonal(page);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(false));
+  await expect(picker.getByRole('alert')).toHaveText('Не удалось открыть личный чат. Повторите попытку.');
+  await expect(picker.getByRole('searchbox')).toHaveValue('anna');
+  const contact = picker.getByRole('button', { name: /Анна.*@anna/ });
+  await contact.click();
+  await expect(contact).toBeDisabled();
+  await expect(picker.getByRole('status')).toHaveText('Открываем чат…');
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(picker).toBeHidden();
+  await expect(page.locator('.chat-header-title')).toHaveText('Анна');
+  await expect(page.locator('.chat-info.open')).toHaveCount(1);
+  expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').map(r => r.name))).toEqual(['Анна', 'Анна']);
+});

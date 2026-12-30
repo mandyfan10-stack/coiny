@@ -1005,7 +1005,7 @@ for (const mediaState of ['preview', 'missing', 'newer permanent']) {
   await context.route(/^https?:/, route => new URL(route.request().url()).origin === localOrigin ? route.continue() : route.abort());
   // Synthetic Storage transport serves an actual PNG; every outbox, Realtime,
   // receipt, cache and image rendering operation below uses the app's code.
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0c8AAAAASUVORK5CYII=';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKd0JAAIrAVvlsR5bAAAAAElFTkSuQmCC';
   const init = async tab => {
    await tab.goto(fixture + '?outbox');
    await expect(input(tab)).toBeVisible();
@@ -1029,8 +1029,10 @@ for (const mediaState of ['preview', 'missing', 'newer permanent']) {
    window.__messageOperations.holdSend = true;
   });
   const id = await page.evaluate(() => window.__messageOperations.sendAttachment(window.__messageOperations.png));
+  expect(id, 'attachment was durably queued before reading its bubble').toEqual(expect.any(String));
   const image = tab => tab.locator(`[data-message-id="${id}"] img.bubble-media`);
   const row = tab => tab.evaluate(id => window.__messageOperations.chats[0].messages.find(m => m.id === id), id);
+  await expect(image(page)).toHaveCount(1);
   const preview = (await row(page)).media;
   expect(preview).toMatch(/^blob:/);
   await expect(image(page)).toHaveJSProperty('naturalWidth', 1);
@@ -1082,3 +1084,48 @@ for (const mediaState of ['preview', 'missing', 'newer permanent']) {
   } finally { await peer.close(); }
  });
 }
+test('offline attachment: byte fallback survives a reload and unrelated storage errors remain failures', async ({ context, page, baseURL }) => {
+ const localOrigin = new URL(baseURL).origin;
+ await context.route(/^https?:/, route => new URL(route.request().url()).origin === localOrigin ? route.continue() : route.abort());
+ await page.goto(fixture + '?outbox');
+ const saved = await page.evaluate(async () => {
+  const { saveOfflineAttachment } = await import('/src/utils/indexedDbHelper.js');
+  const bytes = Uint8Array.of(0,255,1,128,64);
+  const original = IDBObjectStore.prototype.put;
+  const attempts = [];
+  IDBObjectStore.prototype.put = function(value, ...args) {
+   if (this.name === 'offline-attachments') {
+    const [id] = args;
+    attempts.push([id, value.version]);
+    if (value.blob instanceof Blob) {
+     if (id === 'quota') throw new DOMException('Storage exhausted', 'QuotaExceededError');
+     if (id === 'unknown') throw new DOMException('Storage unavailable', 'UnknownError');
+     throw new DOMException('Cannot serialize Blob', 'DataCloneError');
+    }
+   }
+   return original.call(this, value, ...args);
+  };
+  const failed = [];
+  try {
+   const blob = new Blob([bytes], {type:'audio/webm'});
+   await saveOfflineAttachment('byte-fallback', blob, 'self');
+   for (const id of ['quota','unknown']) {
+    try { await saveOfflineAttachment(id, blob, 'self'); } catch (error) { failed.push(error.name); }
+   }
+   return { attempts, failed };
+  } finally { IDBObjectStore.prototype.put = original; }
+ });
+ expect(saved).toEqual({ attempts:[['byte-fallback',1],['byte-fallback',2],['quota',1],['unknown',1]],
+  failed:['QuotaExceededError','UnknownError'] });
+ await page.reload();
+ const restored = await page.evaluate(async () => {
+  const { getOfflineAttachment } = await import('/src/utils/indexedDbHelper.js');
+  const record = await getOfflineAttachment('byte-fallback','self');
+  return {
+   bytes:[...new Uint8Array(await record.arrayBuffer())], type:record.type,
+   wrongOwner:await getOfflineAttachment('byte-fallback','another'),
+   failedRows:await Promise.all(['quota','unknown'].map(id => getOfflineAttachment(id,'self')))
+  };
+ });
+ expect(restored).toEqual({bytes:[0,255,1,128,64],type:'audio/webm',wrongOwner:null,failedRows:[null,null]});
+});

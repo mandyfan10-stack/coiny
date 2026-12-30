@@ -58,6 +58,12 @@ export async function initNotificationService() {
   }
 }
 
+function canDisplayIncomingNotification() {
+  const active = typeof document !== 'undefined' && !document.hidden &&
+    (typeof document.hasFocus !== 'function' || document.hasFocus());
+  return !active && getNotificationPermission() === 'granted';
+}
+
 /**
  * Dispatches an OS/browser push notification if the window is in the background or hidden.
  * Works across Android Chrome, PWA, Mobile, and Desktop browsers.
@@ -70,13 +76,9 @@ export async function showIncomingNotification({
   data = null,
   onClick = null
 }) {
-  if (!isNotificationSupported()) return null;
-  if (Notification.permission !== 'granted') return null;
+  if (!canDisplayIncomingNotification()) return null;
 
   try {
-    // Only display notification when the tab is hidden or not actively focused
-    const isTabActive = typeof document !== 'undefined' && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
-    if (isTabActive) return null;
 
     const target = parseNotificationTarget(data);
     const defaultIcon = `${import.meta.env?.BASE_URL || './'}favicon.svg`;
@@ -95,6 +97,8 @@ export async function showIncomingNotification({
       try {
         const registration = await waitForNotificationRegistration(navigator.serviceWorker);
         if (registration && typeof registration.showNotification === 'function') {
+          // A user can return to the conversation while the worker is starting.
+          if (!canDisplayIncomingNotification()) return null;
           await registration.showNotification('Coiny', notifOptions);
           return registration;
         }
@@ -105,6 +109,8 @@ export async function showIncomingNotification({
 
     // Tier 2: Desktop Web Standard Notification API
     try {
+      // Worker readiness or its failed display can settle after focus changes.
+      if (!canDisplayIncomingNotification()) return null;
       const notification = new Notification('Coiny', notifOptions);
       notification.onclick = (event) => {
         event.preventDefault();

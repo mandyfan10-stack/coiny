@@ -80,30 +80,19 @@ export default function NewChatModal() {
 
   if (!currentUser) return null;
 
-  const handleSelectUser = async (user) => {
-    setIsNewChatOpen(false);
-    const chat = await createChat(user, 'personal');
-    if (chat) {
-      setIsInfoOpen(true);
-    }
-  };
-
-  const handleManagedSubmit = async (e) => {
-    e.preventDefault();
-    const isGroup = newChatModalTab === 'group';
-    const name = (isGroup ? groupName : channelName).trim();
-    if (!name || pendingCreation.current) return;
+  const openChat = async (target, type, members, errorText) => {
+    if (pendingCreation.current) return;
     const request = Symbol();
     pendingCreation.current = request;
     setCreating(true);
     setCreateError('');
-    const errorText = isGroup ? 'Не удалось создать группу. Повторите попытку.' : 'Не удалось создать канал. Повторите попытку.';
     try {
-      const chat = await createChat(name, newChatModalTab, selectedMembers, { activate: false, throwOnError: true });
+      const chat = await createChat(target, type, members, { activate: false, throwOnError: true });
       if (pendingCreation.current !== request) return;
       if (chat) {
         setActiveChatId(chat.id);
         setIsNewChatOpen(false);
+        if (type === 'personal') setIsInfoOpen(true);
       } else setCreateError(errorText);
     } catch {
       if (pendingCreation.current === request) setCreateError(errorText);
@@ -113,6 +102,15 @@ export default function NewChatModal() {
         setCreating(false);
       }
     }
+  };
+
+  const handleSelectUser = user => openChat(user, 'personal', [], 'Не удалось открыть личный чат. Повторите попытку.');
+  const handleManagedSubmit = e => {
+    e.preventDefault();
+    const isGroup = newChatModalTab === 'group';
+    const name = (isGroup ? groupName : channelName).trim();
+    if (name) void openChat(name, newChatModalTab, selectedMembers,
+      isGroup ? 'Не удалось создать группу. Повторите попытку.' : 'Не удалось создать канал. Повторите попытку.');
   };
 
   const getTitle = () => {
@@ -139,7 +137,8 @@ export default function NewChatModal() {
           {newChatModalTab === 'personal' && (
             <div className="personal-chat-search">
               {isNewChatOpen && <NewChatProfileSearch key={currentUser.id}
-                accountId={currentUser.id} renderAvatar={renderAvatar} onOpen={handleSelectUser} />}
+                accountId={currentUser.id} renderAvatar={renderAvatar} onOpen={handleSelectUser} busy={creating} />}
+              {creating && <div className="search-status" role="status">Открываем чат…</div>}
             </div>
           )}
 
