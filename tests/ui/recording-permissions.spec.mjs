@@ -163,3 +163,75 @@ test('finishing an attachment keeps the newer reply selected in the same convers
   await page.evaluate(()=>window.__completeUpload()); await expect(page.locator('.message-row')).toHaveCount(7);
   await expect(page.locator('.reply-bar-desc')).toContainText('после обеда');
 });
+
+test('a change of capture tracks cannot silently send an interrupted hands-free recording', async ({page, browserName}) => {
+  test.slow(); // Three complete native encoder sessions, including two device interruptions.
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.routeWebSocket(/.*/, () => {});
+  await page.addInitScript(() => {
+    const Native = window.MediaRecorder;
+    if (!Native) return;
+    window.MediaRecorder = class extends Native {
+      constructor(...args) {
+        super(...args);
+        window.__captureRecorder = this;
+        window.__captureHasBytes = false;
+        window.__captureErrored = false;
+        this.addEventListener('error', () => { window.__captureErrored = true; });
+        this.addEventListener('dataavailable', e => {
+          if (e.data.size) window.__captureHasBytes = true;
+        });
+      }
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        const ctx = new AudioContext();
+        const dest = ctx.createMediaStreamDestination();
+        const tone = ctx.createOscillator();
+        tone.connect(dest);
+        tone.start();
+        await ctx.resume();
+        window.__addCaptureTrack = () => dest.stream.addTrack(ctx.createMediaStreamDestination().stream.getAudioTracks()[0]);
+        return dest.stream;
+      },
+    } });
+  });
+  await page.goto('/tests/ui/interface-fixture.html?mock=1');
+  const nativeRecorder = await page.evaluate(() => typeof MediaRecorder === 'function');
+  test.skip(!nativeRecorder && browserName === 'webkit' && process.platform === 'linux', 'Linux WebKit build without a native recorder.');
+  expect(nativeRecorder).toBe(true);
+  const mic = page.getByRole('button', {name:'Голосовое сообщение',exact:true});
+  await mic.press('Enter');
+  await expect(page.locator('.recording-panel.locked')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!window.__captureHasBytes)).toBe(true);
+  // A real track-set change makes the native recorder fire error, final data and stop.
+  await page.evaluate(() => window.__addCaptureTrack());
+  await expect.poll(() => page.evaluate(() => !!window.__captureErrored)).toBe(true);
+  await expect(page.locator('.recording-panel')).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'Скачать запись'})).toBeVisible();
+  await expect(page.locator('.message-row')).toHaveCount(6);
+  await expect(page.locator('.recording-saved-take [role=status]')).toContainText('Запись прервалась');
+  expect(await page.evaluate(() => window.__captureRecorder.stream.getTracks().every(t => t.readyState === 'ended'))).toBe(true);
+  await page.getByRole('button', {name:'Отправить запись',exact:true}).click();
+  await expect(page.locator('.message-row')).toHaveCount(7);
+  await expect(page.getByRole('link',{name:'Скачать запись'})).toHaveCount(0);
+
+  // Losing all input tracks can also produce a plain stop without an error event.
+  await mic.press('Enter');
+  await expect(page.locator('.recording-panel.locked')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!window.__captureHasBytes)).toBe(true);
+  await page.evaluate(() => window.__captureRecorder.stream.getTracks().forEach(track => track.stop()));
+  await expect(page.getByRole('link',{name:'Скачать запись'})).toBeVisible();
+  await expect(page.locator('.message-row')).toHaveCount(7);
+  await page.getByRole('button',{name:'Удалить запись',exact:true}).click();
+  await expect(page.getByRole('link',{name:'Скачать запись'})).toHaveCount(0);
+
+  // Normal explicit send must still deliver immediately, without a second prompt.
+  await mic.press('Enter');
+  const panel = page.locator('.recording-panel.locked');
+  await expect(panel).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!window.__captureHasBytes)).toBe(true);
+  await panel.getByRole('button',{name:'Отправить',exact:true}).click();
+  await expect(page.locator('.message-row')).toHaveCount(8);
+  await expect(page.getByRole('link',{name:'Скачать запись'})).toHaveCount(0);
+});

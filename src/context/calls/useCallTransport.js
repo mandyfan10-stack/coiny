@@ -79,6 +79,18 @@ export function useCallTransport(options) {
         previous.callId === callId && previous.status === 'connected' ? update(previous) : previous);
     };
     const participants = update => { if (live()) refs.setGroupCallParticipants(update); };
+    // Level sampling is frequent; only a speaking transition changes the roster.
+    // Personal calls report speaking through callState and have no roster to update.
+    const setMemberSpeaking = (id, speaking) => {
+      if (!group) return;
+      participants(previous => {
+        const index = previous.findIndex(item => item.id === id);
+        if (index < 0 || previous[index].speaking === speaking) return previous;
+        const next = previous.slice();
+        next[index] = { ...previous[index], speaking };
+        return next;
+      });
+    };
     const delay = (fn, ms) => {
       const timer = setTimeout(() => { timers.delete(timer); if (live()) fn(); }, ms);
       timers.add(timer);
@@ -273,7 +285,7 @@ export function useCallTransport(options) {
           refs.audioAnalyzersRef.current[key]?.stop();
           refs.audioAnalyzersRef.current[key] = startAudioAnalyzer(stream, speaking => {
             if (!peerLive() || remoteAudioTrack !== track) return;
-            if (group) participants(previous => previous.map(item => item.id === id ? { ...item, speaking } : item));
+            if (group) setMemberSpeaking(id, speaking);
             else setCall(previous => previous.isRemoteSpeaking === speaking ? previous : { ...previous, isRemoteSpeaking: speaking });
           });
           track.onended = () => {
@@ -333,7 +345,7 @@ export function useCallTransport(options) {
       refs.audioAnalyzersRef.current.local?.stop();
       refs.audioAnalyzersRef.current.local = startAudioAnalyzer(stream, speaking => {
         setCall(previous => previous.isLocalSpeaking === speaking ? previous : { ...previous, isLocalSpeaking: speaking });
-        participants(previous => previous.map(item => item.id === selfId ? { ...item, speaking } : item));
+        setMemberSpeaking(selfId, speaking);
       });
     };
     const micWarning = 'Микрофон отключён. Подключите устройство и нажмите «Восстановить микрофон».';

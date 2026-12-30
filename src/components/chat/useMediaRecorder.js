@@ -39,6 +39,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
 
   const holdTimeoutRef = useRef(null);
   const mediaRecorderRef = useRef(null);
+  const requestedSendRef = useRef(null);
   const streamRef = useRef(null);
   const recordingTimerRef = useRef(null);
   const recordStartX = useRef(0);
@@ -228,7 +229,11 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
         }
       };
 
-      recorder.onerror = () => { if (isCurrent()) stopDurationTimer(); };
+      let captureFailed = false;
+      recorder.onerror = () => {
+        captureFailed = true;
+        if (isCurrent()) stopDurationTimer();
+      };
       recorder.onstop = async () => {
         stopTracks(stream);
         if (!isCurrent()) return;
@@ -236,6 +241,8 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
         streamRef.current = null;
         mediaRecorderRef.current = null;
         isRecordingRef.current = false;
+        const interrupted = captureFailed || (!stoppedNearLimit && requestedSendRef.current !== recorder);
+        requestedSendRef.current = null;
         const recordedMimeType = normalizeRecordingMimeType(recorder.mimeType || chunks[0]?.type, mode);
         cleanupRecordingState();
 
@@ -247,8 +254,9 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
           return;
         }
 
-        if (stoppedNearLimit || blob.size > MAX_RECORDING_BYTES) {
-          const take = { blob, mode, deliver, isCurrent, busy: false };
+        // A device/encoder can stop itself. Final bytes are not consent to send.
+        if (interrupted || stoppedNearLimit || blob.size > MAX_RECORDING_BYTES) {
+          const take = { blob, mode, deliver, isCurrent, interrupted, busy: false };
           savedTakeRef.current = take;
           setSavedTake(take);
           return;
@@ -293,6 +301,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
   const discardRecording = () => {
     generationRef.current++;
     isCancelledRef.current = true;
+    requestedSendRef.current = null;
     savedTakeRef.current = null;
     setSavedTake(null);
     clearHoldTimeout();
@@ -324,6 +333,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
     stopDurationTimer();
     try {
       if (mediaRecorderRef.current?.state !== 'inactive' && mediaRecorderRef.current) {
+        requestedSendRef.current = mediaRecorderRef.current;
         mediaRecorderRef.current.stop();
       } else if (!mediaRecorderRef.current) {
         discardRecording();

@@ -151,6 +151,42 @@ try {
   assert.deepEqual(await latest.evaluate(async () => (await (await caches.open((await caches.keys())[0])).keys()).map(r=>new URL(r.url).pathname).filter(path => !path.includes('/assets/') && !path.includes('/coiny-shell-'))), []);
   console.log('PASS offline UI opens the local demo messenger with no private records in shell cache');
 
+  // Capture the real installed worker's cold-click destination. The OS click and opening a
+  // window require trusted user activation, so only those two edges are simulated here.
+  const ownerId = await latest.evaluate(() => JSON.parse(localStorage.getItem('tg-user-mock')).id);
+  await latest.locator('[data-chat-id="mock-coiny-community"]').waitFor();
+  const installed = context.serviceWorkers().find(w => w.url() === start + 'sw.js');
+  const coldUrl = await installed.evaluate(async ({ ownerId }) => {
+    const clients = self.clients;
+    let pending, destination;
+    try {
+      Object.defineProperty(clients, 'matchAll', { configurable: true, value: async () => [] });
+      Object.defineProperty(clients, 'openWindow', { configurable: true, value: async url => { destination = url; return null; } });
+      const event = new Event('notificationclick');
+      Object.assign(event, {
+        notification: { data: { ownerId, chatId: 'mock-coiny-community' }, close() {} },
+        waitUntil(work) { pending = work; }
+      });
+      self.dispatchEvent(event);
+      await pending;
+    } finally { delete clients.matchAll; delete clients.openWindow; }
+    return destination;
+  }, { ownerId });
+  const notificationTab = await tab();
+  assert.ok((await notificationTab.goto(coldUrl)).fromServiceWorker());
+  await notificationTab.locator('[data-chat-id="mock-coiny-community"][aria-current="page"]').waitFor();
+  assert.match(await notificationTab.locator('.chat-header-title').innerText(), /Coiny Community/);
+  assert.equal(notificationTab.url(), start);
+  await notificationTab.evaluate(() => { window.__keptChatWindow = true; });
+  const switchChat = new URL(coldUrl);
+  switchChat.hash = '/notification/' + ownerId + '/mock-saved-messages';
+  await notificationTab.goto(switchChat.href);
+  await notificationTab.locator('[data-chat-id="mock-saved-messages"][aria-current="page"]').waitFor();
+  assert.ok(await notificationTab.evaluate(() => window.__keptChatWindow));
+  assert.equal(notificationTab.url(), start);
+  await notificationTab.close();
+  console.log('PASS offline cold notification opens its local recipient chat without caching query routes');
+
   // If the device evicted the fallback, keep the real error response, not a synthetic success.
   await latest.evaluate(async () => {
     const cache = await caches.open((await caches.keys())[0]);

@@ -2,18 +2,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { canOpenNotificationTarget, notificationTargetFromUrl, parseNotificationTarget, withoutNotificationTarget } from '../utils/notificationTarget.ts';
 
+function pendingUrlTarget() {
+  const target = notificationTargetFromUrl(window.location.href);
+  return target ? { ...target, fromUrl: true } : null;
+}
+
 /**
  * Wait for authentication and the chat list on a cold notification launch.
  * @param {{ currentUser: { id: string } | null, chats: Array<{ id: string }>, setActiveChatId: (id: string) => void, fetchChats?: (opts: { prewarm: boolean }) => Promise<Array<{ id: string }> | undefined> }} options
  */
 export function useNotificationNavigation({ currentUser, chats, setActiveChatId, fetchChats }) {
-  const [pending, setPending] = useState(() => notificationTargetFromUrl(window.location.href));
+  const [pending, setPending] = useState(pendingUrlTarget);
   const userIdRef = useRef(currentUser?.id);
   userIdRef.current = currentUser?.id;
 
   useEffect(() => {
     const worker = navigator.serviceWorker;
-    if (!worker) return undefined;
     /** @param {MessageEvent} event */
     const onMessage = event => {
       if (!['coiny:open-chat', 'coiny:notification-probe'].includes(event.data?.type)) return;
@@ -22,10 +26,25 @@ export function useNotificationNavigation({ currentUser, chats, setActiveChatId,
         event.ports?.[0]?.postMessage({ accepted: Boolean(target && target.ownerId === userIdRef.current) });
         return;
       }
-      if (target) setPending(target);
+      if (target) setPending({ ...target, fromUrl: false });
     };
-    worker.addEventListener('message', onMessage);
-    return () => worker.removeEventListener('message', onMessage);
+    const onLocationChange = () => {
+      const target = pendingUrlTarget();
+      setPending(previous => {
+        if (!target) return previous?.fromUrl ? null : previous;
+        // A history traversal may emit both popstate and hashchange.
+        return previous?.fromUrl && previous.ownerId === target.ownerId && previous.chatId === target.chatId
+          ? previous : target;
+      });
+    };
+    worker?.addEventListener('message', onMessage);
+    window.addEventListener('hashchange', onLocationChange);
+    window.addEventListener('popstate', onLocationChange);
+    return () => {
+      worker?.removeEventListener('message', onMessage);
+      window.removeEventListener('hashchange', onLocationChange);
+      window.removeEventListener('popstate', onLocationChange);
+    };
   }, []);
 
   const available = Boolean(pending && canOpenNotificationTarget(pending, currentUser?.id, chats));
@@ -36,10 +55,17 @@ export function useNotificationNavigation({ currentUser, chats, setActiveChatId,
     /** @param {boolean} open */
     const consume = (open) => {
       if (!active || userIdRef.current !== owner) return;
+      // Location changes synchronously, but hashchange and the effect cleanup can
+      // run after a pending membership promise. Never navigate for a departed URL.
+      const current = notificationTargetFromUrl(window.location.href);
+      const ownsRoute = current?.ownerId === pending.ownerId && current?.chatId === pending.chatId;
+      if (pending.fromUrl && !ownsRoute) return;
       if (open) setActiveChatId(pending.chatId);
       setPending(null);
-      const url = withoutNotificationTarget(window.location.href);
-      window.history.replaceState(window.history.state, '', url);
+      if (ownsRoute) {
+        const url = withoutNotificationTarget(window.location.href);
+        window.history.replaceState(window.history.state, '', url);
+      }
     };
     if (pending.ownerId !== owner || available) {
       consume(available);

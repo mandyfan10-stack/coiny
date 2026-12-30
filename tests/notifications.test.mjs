@@ -104,6 +104,13 @@ test('notification navigation requires the recipient account and an existing cha
   for (const data of [null, {}, { chatId: '../admin', ownerId: 'alice' }, { chatId: 'group-1', ownerId: '' }]) {
     assert.equal(parseNotificationTarget(data), null);
   }
+  const fragment = 'https://example.com/coiny/?theme=dark#/notification/alice/group-1';
+  assert.deepEqual(notificationTargetFromUrl(fragment), target);
+  assert.equal(withoutNotificationTarget(fragment), 'https://example.com/coiny/?theme=dark');
+  for (const suffix of ['/extra', '?extra', '%2Fmore']) {
+    assert.equal(notificationTargetFromUrl(fragment + suffix), null);
+    assert.equal(withoutNotificationTarget(fragment + suffix), fragment + suffix);
+  }
   const url = 'https://example.com/coiny/?invite=keep&notificationChat=group-1&notificationOwner=alice#keep';
   assert.deepEqual(notificationTargetFromUrl(url), target);
   assert.equal(withoutNotificationTarget(url), 'https://example.com/coiny/?invite=keep#keep');
@@ -164,8 +171,9 @@ test('a cold notification click opens the deployed subpath with its chat target'
   await sw.dispatch('notificationclick', { notification: { data: target, close() {} } });
   const opened = new URL(sw.opened[0]);
   assert.equal(opened.pathname, '/coiny/');
-  assert.equal(opened.searchParams.get('notificationChat'), target.chatId);
-  assert.equal(opened.searchParams.get('notificationOwner'), target.ownerId);
+  assert.equal(opened.search, '');
+  assert.deepEqual(notificationTargetFromUrl(opened.href), target);
+  assert.equal(withoutNotificationTarget(opened.href), 'https://example.com/coiny/');
 });
 
 test('push payloads cannot supply notification previews or external navigation URLs', async () => {

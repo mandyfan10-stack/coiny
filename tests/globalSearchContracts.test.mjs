@@ -30,9 +30,9 @@ test('global results open existing personal chats instead of hiding or duplicati
   assert.match(sidebar, /const existingChat = chats\.find/);
   assert.match(sidebar, /setActiveChatId\(existingChat\.id\)/);
 });
-test('clicking a profile always resolves and activates a personal chat by profile id', () => {
-  assert.match(sidebar, /createChat\(user, 'personal'\)/);
-  assert.match(sidebar, /if \(chat\) \{[\s\S]*setActiveChatId\(chat\.id\)/);
+test('clicking a profile resolves its personal chat without navigating before the visit check', () => {
+  assert.match(sidebar, /createChat\(user, 'personal', \[\], \{ activate: false, throwOnError: true \}\)/);
+  assert.match(sidebar, /if \(pendingProfile\.current !== request\) return;\s*if \(chat\) \{[\s\S]*setActiveChatId\(chat\.id\)/);
   assert.match(chatService, /\.rpc\('ensure_personal_chat', \{ p_target_profile_id: profile\.id \}\)/);
   assert.match(sidebar, /className="chat-item global-search-result"/);
   assert.match(chatProvider, /<ChatContext\.Provider[\s\S]*createChat:[\s\S]*deleteMessage:/);

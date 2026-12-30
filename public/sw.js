@@ -53,7 +53,11 @@ if (shell) {
     if (req.method !== 'GET' || req.headers.has('authorization') || req.headers.has('range')) return;
     if (req.mode === 'navigate') {
       // Only the plain start page. Query-bearing callbacks and subroutes stay on the network.
-      if (req.url !== scope && req.url !== urlOf('index.html')) return;
+      // Chromium can retain a fragment on the ServiceWorker request. Only the worker's
+      // exact recipient route is another spelling of the public, query-free launch URL.
+      const launch = new URL(req.url);
+      if (/^#\/notification\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9_-]{1,128}$/.test(launch.hash)) launch.hash = '';
+      if (launch.href !== scope && launch.href !== urlOf('index.html')) return;
       event.respondWith((async () => {
         // A gateway can keep the connection open without ever returning headers.
         // Race only the public launch document, not navigation to other URLs.
@@ -141,8 +145,9 @@ self.addEventListener('notificationclick', event => {
       return;
     }
     if (target) {
-      scope.searchParams.set('notificationChat', target.chatId);
-      scope.searchParams.set('notificationOwner', target.ownerId);
+      // Fragment routing keeps the HTTP request on the exact offline start page.
+      // Both components are restricted to URL-safe identifiers by notificationTarget.
+      scope.hash = '/notification/' + target.ownerId + '/' + target.chatId;
     }
     await self.clients.openWindow(scope.href);
   })());

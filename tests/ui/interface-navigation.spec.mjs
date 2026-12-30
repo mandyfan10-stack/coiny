@@ -748,3 +748,68 @@ test('failed personal chat opening keeps the selected search available for a sin
   await expect(page.locator('.chat-info.open')).toHaveCount(1);
   expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').map(r => r.name))).toEqual(['Анна', 'Анна']);
 });
+
+async function startGlobalContact(page) {
+  await ready(page, '?list&surface=pending-creation');
+  // Model a contact found on the server who has no existing local personal chat.
+  await page.evaluate(() => window.__interfaceTest.setChats(rows => rows.filter(row => row.type !== 'personal')));
+  const box = page.getByRole('searchbox', { name: 'Поиск чатов и сообщений' });
+  if (!(await box.isVisible())) await page.getByRole('button', { name: 'Поиск чатов', exact: true }).click();
+  await box.fill('anna');
+  const contact = page.locator('.global-search-result').filter({ hasText: '@anna' });
+  await contact.click();
+  await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').length)).toBe(1);
+  return { box, contact };
+}
+
+test('pending global contact cannot replace the conversation selected after leaving search', async ({ page }) => {
+  const { box } = await startGlobalContact(page);
+  await box.press('Escape');
+  await page.locator('[data-chat-id="design"]').click();
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(page.locator('[data-chat-id="created-personal"]')).toHaveCount(1);
+  await expect(page.locator('.chat-header-title')).toHaveText('Дизайн приложения');
+  await expect(page.locator('.chat-info.open')).toHaveCount(0);
+});
+
+test('failed global contact keeps the query and can retry from the same result', async ({ page }) => {
+  const { box, contact } = await startGlobalContact(page);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(false));
+  await expect(page.locator('.sidebar').getByRole('alert')).toHaveText('Не удалось открыть личный чат. Повторите попытку.');
+  await expect(box).toHaveValue('anna');
+  await contact.click();
+  await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').length)).toBe(2);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(page.locator('.chat-header-title')).toHaveText('Анна');
+  await expect(page.locator('.chat-info.open')).toHaveCount(1);
+  await expect(page.locator('.sidebar-search input')).toHaveValue('');
+});
+
+test('pending global contact cannot unlock or report an error for a later selection', async ({ page }) => {
+  await startGlobalContact(page);
+  const next = page.locator('.global-search-result').filter({ hasText: '@oleg' });
+  await next.click();
+  await expect.poll(() => page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').length)).toBe(2);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(false));
+  await expect(next).toBeDisabled();
+  await expect(page.locator('.sidebar').getByRole('alert')).toHaveCount(0);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(page.locator('.chat-header-title')).toHaveText('Олег');
+  await expect(page.locator('.chat-info.open')).toHaveCount(1);
+  await expect(page.locator('.sidebar-search input')).toHaveValue('');
+});
+
+test('pending global contact can be selected again without opening a second copy', async ({ page }) => {
+  const { contact } = await startGlobalContact(page);
+  await page.locator('.global-search-result').filter({ hasText: '@oleg' }).click();
+  await contact.click();
+  await expect(contact).toBeDisabled();
+  expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat').map(r => r.name))).toEqual(['Анна', 'Олег']);
+  await page.evaluate(() => window.__interfaceTest.settleCreation(true));
+  await expect(page.locator('.chat-header-title')).toHaveText('Анна');
+  await page.evaluate(() => window.__interfaceTest.settleCreation(false));
+  await expect(page.locator('.chat-header-title')).toHaveText('Анна');
+  await expect(page.locator('.sidebar').getByRole('alert')).toHaveCount(0);
+  await expect(page.locator('.chat-info.open')).toHaveCount(1);
+});

@@ -80,12 +80,16 @@ test('settings remain open on logout failure and close after a successful retry'
   expect(await page.evaluate(() => window.__settingsTest.loggedOut)).toBe(true);
 });
 
-test('reduced-motion settings open without waiting for animation frames', async ({page}) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+async function isolateSettingsFixture(page) {
   await page.routeWebSocket(/^wss?:/, route => {
     if (['localhost', '127.0.0.1'].includes(new URL(route.url()).hostname)) route.connectToServer(); else route.close();
   });
   await page.route(/^https?:/, route => ['localhost', '127.0.0.1'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+}
+
+test('reduced-motion settings open without waiting for animation frames', async ({page}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await isolateSettingsFixture(page);
   await page.goto('/tests/ui/settings-fixture.html');
   const opener = page.getByRole('button', { name: 'Открыть настройки', exact: true });
   await opener.focus();
@@ -95,4 +99,50 @@ test('reduced-motion settings open without waiting for animation frames', async 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Закрыть настройки' })).toBeFocused();
+});
+
+test('opening settings does not pull focus away mid-word', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await isolateSettingsFixture(page);
+  await page.goto('/tests/ui/settings-fixture.html');
+  await page.waitForFunction(() => window.__settingsTest?.open);
+  // Hold the real post-animation focus callback so both slow and fast
+  // machines can type in the visible form before that callback runs.
+  await page.evaluate(() => {
+    const schedule = window.setTimeout;
+    window.setTimeout = function (callback, delay, ...args) {
+      if (delay !== 260 || !document.querySelector('.settings-dialog-overlay.open')) {
+        return schedule.call(this, callback, delay, ...args);
+      }
+      window.setTimeout = schedule;
+      return schedule(() => { window.__settingsFocusAfterEntry = () => callback(...args); }, delay);
+    };
+    window.__settingsTest.open('profile');
+  });
+  await page.waitForFunction(() => typeof window.__settingsFocusAfterEntry === 'function');
+  const name = page.getByLabel('Имя', { exact: true });
+  await name.fill('И');
+  await expect(name).toBeFocused();
+  await page.evaluate(() => window.__settingsFocusAfterEntry());
+  await expect(name).toBeFocused();
+  await page.keyboard.insertText('ван');
+  await expect(name).toHaveValue('Иван');
+  await expect(name).toBeFocused();
+});
+
+test('Escape during text composition leaves the settings draft in place', async ({ page }) => {
+  await isolateSettingsFixture(page);
+  await page.goto('/tests/ui/settings-fixture.html');
+  await page.waitForFunction(() => window.__settingsTest?.open);
+  await page.evaluate(() => window.__settingsTest.open('profile'));
+  await expect(page.getByRole('button', { name:'Закрыть настройки' })).toBeFocused();
+  const name = page.getByLabel('Имя', { exact: true });
+  await name.fill('Черновик');
+  await name.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(name).toBeFocused();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(name).toHaveValue('Черновик');
+  await name.press('Escape');
+  if (await page.evaluate(() => matchMedia('(max-width: 768px)').matches)) await page.keyboard.press('Escape');
+  await expect(page.getByRole('alertdialog')).toBeVisible();
 });

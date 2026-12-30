@@ -1,5 +1,5 @@
 import { isUnreadIncoming } from '../utils/chatReadState.js';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useChat } from '../context/ChatContext';
 import { dataService } from '../services/dataLayer';
 import { Menu, Search, ArrowLeft, Pencil, Pin, VolumeX, MessageSquarePlus, Eye, Plus, Lock, WifiOff } from 'lucide-react';
@@ -36,7 +36,7 @@ export default function Sidebar() {
     renderAvatar,
     createChat,
     setIsInfoOpen,
-    isOnline
+    isOnline, isDrawerOpen, isSettingsOpen, isNewChatOpen, isInfoOpen, activeStoryId, isCreateStoryOpen
   } = useChat();
 
   const [globalResults, setGlobalResults] = useState([]);
@@ -45,6 +45,27 @@ export default function Sidebar() {
   const [globalLoading, setGlobalLoading] = useState(false);
   const [showMyStoriesMenu, setShowMyStoriesMenu] = useState(false);
   const [openingProfileId, setOpeningProfileId] = useState(null);
+  const [openFailed, setOpenFailed] = useState(false);
+  const pendingProfile = useRef(null);
+  // A → B → A changes navigation intent, not the identity of the in-flight create.
+  // Never reuse another account visit's request.
+  const profileOpensRef = useRef(new Map());
+  useLayoutEffect(() => {
+    return () => { profileOpensRef.current = new Map(); };
+  }, [currentUser?.id]);
+  const covered = Boolean(isDrawerOpen || isSettingsOpen || isNewChatOpen || isInfoOpen || activeStoryId || isCreateStoryOpen);
+  useLayoutEffect(() => {
+    setOpeningProfileId(null);
+    setOpenFailed(false);
+    return () => { pendingProfile.current = null; };
+  }, [searchQuery, currentUser?.id, activeChatId, activeFolder, isSearchOpen, covered]);
+
+  const selectLocalChat = useCallback(id => {
+    pendingProfile.current = null; // Includes re-selecting the already active row.
+    setOpeningProfileId(null);
+    setOpenFailed(false);
+    setActiveChatId(id);
+  }, [setActiveChatId]);
   const wasSearchOpenRef = useRef(false);
   const searchInputRef = useRef(null);
   const searchToggleRef = useRef(null);
@@ -127,11 +148,16 @@ export default function Sidebar() {
     };
   }, [searchQuery, currentUser, searchAttempt]);
   const handleSelectGlobalUser = async (user) => {
-    if (openingProfileId) return;
+    if (pendingProfile.current?.profileId === user.id) return;
+    const request = { profileId: user.id };
+    pendingProfile.current = request;
+    setOpenFailed(false);
     const existingChat = chats.find(chat => (
       chat.type === 'personal' && chat.members?.some(member => member.id === user.id)
     ));
     if (existingChat) {
+      pendingProfile.current = null;
+      setOpeningProfileId(null);
       setActiveChatId(existingChat.id);
       setIsInfoOpen(true);
       setSearchQuery('');
@@ -140,15 +166,29 @@ export default function Sidebar() {
     }
     setOpeningProfileId(user.id);
     try {
-      const chat = await createChat(user, 'personal');
+      // The action keeps an accepted chat in the list. Only a current click may navigate.
+      const profileOpens = profileOpensRef.current;
+      let opening = profileOpens.get(user.id);
+      if (!opening) {
+        opening = createChat(user, 'personal', [], { activate: false, throwOnError: true })
+          .finally(() => profileOpens.delete(user.id));
+        profileOpens.set(user.id, opening);
+      }
+      const chat = await opening;
+      if (pendingProfile.current !== request) return;
       if (chat) {
         setActiveChatId(chat.id);
         setIsInfoOpen(true);
         setSearchQuery('');
         setGlobalResults([]);
-      }
+      } else setOpenFailed(true);
+    } catch {
+      if (pendingProfile.current === request) setOpenFailed(true);
     } finally {
-      setOpeningProfileId(null);
+      if (pendingProfile.current === request) {
+        pendingProfile.current = null;
+        setOpeningProfileId(null);
+      }
     }
   };
 
@@ -330,7 +370,7 @@ export default function Sidebar() {
             return <ChatListRow key={chat.id} chat={chat} viewerId={currentUser?.id}
               isActive={activeChatId === chat.id} isOnline={Boolean(peer && onlineUsers.has(peer.id))}
               draftText={drafts[chat.id]?.text} typingStatus={typingStatuses[chat.id]} timeLabel={timeLabel}
-              renderAvatar={renderAvatar} setActiveChatId={setActiveChatId} />;
+              renderAvatar={renderAvatar} setActiveChatId={selectLocalChat} />;
           })
         )}
 
@@ -340,6 +380,7 @@ export default function Sidebar() {
               Глобальный поиск
             </div>
 
+            {openFailed && <div className="search-status search-failure" role="alert">Не удалось открыть личный чат. Повторите попытку.</div>}
             {globalLoading ? (
               <div className="search-status" style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 16px', color: 'var(--text-secondary)', fontSize: '13px' }}>
                 <div className="spinner" style={{ width: '16px', height: '16px', border: '2px solid var(--border-color)', borderTopColor: 'var(--accent-color)', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />

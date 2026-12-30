@@ -157,6 +157,12 @@ export default function SettingsModal() {
     const focusWhenVisible = () => {
       const button = closeButtonRef.current;
       if (!button) return;
+      // The user can reach a field before the entry animation finishes.
+      // Autofocus is only a fallback, not a reason to interrupt typing.
+      if (dialogRef.current?.contains(document.activeElement)) {
+        didSetInitialFocusRef.current = true;
+        return;
+      }
       // A visibility transition can still be pending when the timer runs.
       // Hidden elements ignore focus; mark it complete only after it succeeds.
       const style = window.getComputedStyle(button);
@@ -217,6 +223,7 @@ export default function SettingsModal() {
   useEffect(() => {
     if (!isSettingsOpen || !isVisible) return undefined;
     const handleDialogKeyDown = (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();

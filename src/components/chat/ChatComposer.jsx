@@ -108,6 +108,7 @@ export default function ChatComposer({
             <div className="recording-saved-take">
               <span role="status">{savedTake.blob.size > MAX_CHAT_MEDIA_BYTES
                 ? 'Запись больше 15 МБ. Скачайте её, чтобы не потерять.'
+                : savedTake.interrupted ? 'Запись прервалась. Можно отправить или скачать записанную часть.'
                 : 'Запись остановлена перед лимитом 15 МБ. Отправьте или скачайте её.'}</span>
               {savedTakeUrl && <a href={savedTakeUrl} download={`Coiny-recording.${extensionForMedia(savedTake.blob.type)}`}>Скачать запись</a>}
               {savedTake.blob.size <= MAX_CHAT_MEDIA_BYTES &&

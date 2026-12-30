@@ -62,3 +62,35 @@ test('stale notification waits for a successful membership fetch, then drops onl
   await expect(page).toHaveURL(/invite=keep/);
   await expect(page.locator('output')).toHaveText('none');
 });
+
+test('leaving a cold notification fragment cancels its delayed membership result, not a later worker click', async ({ page }) => {
+  await page.goto('/tests/ui/notification-navigation-fixture.html#/notification/alice/old-chat');
+  await page.waitForFunction(() => window.__notifications);
+  await page.evaluate(() => {
+    window.__notifications.confirmed = { then(resolve) { window.__finishMembership = resolve; } };
+    window.__notifications.setUser({ id: 'alice' });
+  });
+  await page.waitForFunction(() => typeof window.__finishMembership === 'function');
+  await page.evaluate(() => {
+    location.hash = '/invite/keep';
+    window.__finishMembership([{ id: 'old-chat' }]);
+  });
+  // Wait for the settled promise, hashchange and React effects, not a transient negative.
+  await page.waitForFunction(() => location.hash === '#/invite/keep');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.locator('output')).toHaveText('none');
+  await expect(page).toHaveURL(/#\/invite\/keep$/);
+  await page.evaluate(() => {
+    window.__notifications.confirmed = { then(resolve) { window.__finishWorker = resolve; } };
+    navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'coiny:open-chat', target: { ownerId: 'alice', chatId: 'next-chat' } }
+    }));
+  });
+  await page.waitForFunction(() => typeof window.__finishWorker === 'function');
+  await page.evaluate(() => {
+    location.hash = 'other';
+    window.__finishWorker([{ id: 'next-chat' }]);
+  });
+  await expect(page.locator('output')).toHaveText('next-chat');
+  await expect(page).toHaveURL(/#other$/);
+});

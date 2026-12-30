@@ -19,8 +19,14 @@ export function parseNotificationTarget(value: unknown): NotificationTarget | nu
   };
 }
 
+// The installed worker never puts routing identifiers in an HTTP request.
+const COLD_ROUTE = /^#\/notification\/([a-zA-Z0-9_-]{1,128})\/([a-zA-Z0-9_-]{1,128})$/;
+
 export function notificationTargetFromUrl(href: string): NotificationTarget | null {
   const url = new URL(href);
+  const route = COLD_ROUTE.exec(url.hash);
+  if (route) return { ownerId: route[1], chatId: route[2] };
+  // Older installed workers may still deliver the original query format.
   return parseNotificationTarget({
     chatId: url.searchParams.get('notificationChat'),
     ownerId: url.searchParams.get('notificationOwner')
@@ -29,6 +35,7 @@ export function notificationTargetFromUrl(href: string): NotificationTarget | nu
 
 export function withoutNotificationTarget(href: string): string {
   const url = new URL(href);
+  if (COLD_ROUTE.test(url.hash)) url.hash = '';
   url.searchParams.delete('notificationChat');
   url.searchParams.delete('notificationOwner');
   return url.href;

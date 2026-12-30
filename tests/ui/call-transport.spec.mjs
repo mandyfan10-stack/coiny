@@ -1180,3 +1180,43 @@ for (const kind of ['camera', 'display']) test(`repeat ${kind} click during nati
       error: a.mediaError };
   }, { kind, targetScreen })).toEqual({ pickers: 0, nativeTrack: 'live', sender: true, local: true, remote: true, error: null });
 });
+
+for (const group of [false, true]) {
+  test(`${group ? 'group' : 'personal'} audio levels update speaking indicators without replacing an unchanged roster`, async ({ page }) => {
+    // Keep native tracks, analyzers and RTC. Control just the measured volume
+    // so a speaking transition and a steady level are both deterministic.
+    await page.addInitScript(() => {
+      const probe = window.__levelProbe = { value: 0, samples: 0 };
+      const measure = AnalyserNode.prototype.getByteFrequencyData;
+      AnalyserNode.prototype.getByteFrequencyData = function (buffer) {
+        measure.call(this, buffer);
+        buffer.fill(probe.value);
+        probe.samples++;
+      };
+    });
+    await open(page, group ? '?group=1' : '');
+    await start(page);
+    await connected(page);
+    for (const value of [64, 0]) {
+      await page.evaluate(value => { window.__levelProbe.value = value; }, value);
+      await expect.poll(() => page.evaluate(group => {
+        const a = window.__callTransportTest.apis.A;
+        return [Boolean(a.callState.isLocalSpeaking), Boolean(group
+          ? a.groupCallParticipants.find(member => member.id === 'B')?.speaking
+          : a.callState.isRemoteSpeaking)];
+      }, group)).toEqual([Boolean(value), Boolean(value)]);
+      // Initial presence/SDP can still publish a legitimate roster update after
+      // RTP starts. Look for an unchanged window, not a particular first frame.
+      await page.evaluate(() => { window.__levelProbe.roster = null; });
+      await expect.poll(() => page.evaluate(() => {
+        const probe = window.__levelProbe;
+        const roster = window.__callTransportTest.apis.A.groupCallParticipants;
+        if (probe.roster !== roster) {
+          probe.roster = roster;
+          probe.start = probe.samples;
+        }
+        return probe.samples - probe.start;
+      }), { intervals: [75, 100, 150] }).toBeGreaterThan(20);
+    }
+  });
+}
