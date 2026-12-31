@@ -10,6 +10,7 @@ import { build } from 'vite';
 const directory = await mkdtemp(join(tmpdir(), 'coiny-test-shell-'));
 const types = { '.js':'text/javascript', '.css':'text/css', '.html':'text/html', '.png':'image/png', '.svg':'image/svg+xml', '.json':'application/json' };
 let holdNextStart = false, releaseStart;
+let nextBody = null, releaseBody;
 let release = 'A', disconnected = false, corrupt = false, unavailable = 0;
 const server = createServer(async (req, res) => {
   if (disconnected) return req.socket.destroy();
@@ -19,6 +20,27 @@ const server = createServer(async (req, res) => {
     holdNextStart = false;
     await new Promise(resolve => { releaseStart = resolve; res.once('close', resolve); });
     if (res.destroyed) return;
+  }
+  if (nextBody && (url.pathname === '/Coiny/' || url.pathname === '/Coiny/index.html') && !url.search) {
+    const behavior = nextBody;
+    nextBody = null;
+    res.writeHead(behavior === 'denied' ? 403 : 200, {
+      'Content-Type': behavior === 'plain' ? 'text/plain' : 'text/html; charset=utf-8',
+      'X-Fixture-Live-Document': 'yes', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+      ...(behavior === 'declared-large' ? { 'Content-Length': 100000 } : {})
+    });
+    res.write('<!doctype html><title>Incomplete' + ' '.repeat(1024));
+    if (behavior === 'large') res.write('x'.repeat(70 * 1024));
+    if (behavior === 'slow-valid') {
+      setTimeout(() => res.end('</title><p id="live-finish">Complete live document</p>'), 150);
+    } else if (behavior === 'truncated') {
+      // Let the browser receive headers and part of the HTML first.
+      setTimeout(() => res.destroy(), 100);
+    } else {
+      await new Promise(resolve => { releaseBody = resolve; res.once('close', resolve); });
+      if (!res.destroyed) res.end('</title>');
+    }
+    return;
   }
   const reply = (code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
   if (unavailable && url.pathname.startsWith('/Coiny/')) return reply(unavailable, 'text/plain', 'Synthetic upstream response');
@@ -76,6 +98,33 @@ try {
     assert.equal(holdNextStart, false);
   } finally { releaseStart?.(); }
   console.log('PASS stalled public start falls back before upstream sends headers');
+
+  for (const mode of ['stalled', 'truncated']) {
+    nextBody = mode; releaseBody = null;
+    try {
+      const response = await outage.goto(start, { timeout: 10000 });
+      assert.equal(response.status(), 200);
+      await outage.locator('#loginIdentifier').waitFor({ timeout: 3000 });
+      assert.equal(await outage.title(), 'Coiny A');
+      assert.equal(nextBody, null);
+    } finally { releaseBody?.(); }
+  }
+  console.log('PASS stalled or truncated public HTML after headers renders the installed login');
+  nextBody = 'slow-valid';
+  const completeLive = await outage.goto(start + 'index.html');
+  assert.equal(completeLive.headers()['x-fixture-live-document'], 'yes');
+  assert.equal(await outage.locator('#live-finish').innerText(), 'Complete live document');
+  // Do not wait for an open stream or replace a live denial after its headers arrive.
+  for (const [mode, status] of [['large', 200], ['declared-large', 200], ['plain', 200], ['denied', 403]]) {
+    nextBody = mode; releaseBody = null;
+    try {
+      const response = await outage.goto(start, { waitUntil: 'commit', timeout: 10000 });
+      assert.equal(response.status(), status);
+      assert.equal(response.headers()['x-fixture-live-document'], 'yes', mode);
+      assert.equal(nextBody, null);
+    } finally { releaseBody?.(); }
+  }
+  console.log('PASS large streaming HTML, non-HTML and refused launches preserve live response');
 
   for (const [path, status] of [['', 502], ['index.html', 503], ['', 504], ['index.html', 500]]) {
     unavailable = status;
@@ -202,6 +251,12 @@ try {
     assert.equal(loaded, false, 'evicted fallback must keep the original request pending');
   } finally { releaseStart?.(); }
   assert.equal((await delayed).headers()['x-fixture-live-document'], 'yes');
+  nextBody = 'stalled'; releaseBody = null;
+  try {
+    const partial = await latest.goto(start, { waitUntil: 'commit', timeout: 10000 });
+    assert.equal(partial.headers()['x-fixture-live-document'], 'yes', 'eviction must keep the original live stream');
+    assert.equal(nextBody, null);
+  } finally { releaseBody?.(); }
   unavailable = 503;
   assert.equal((await latest.goto(start)).status(), 503);
   console.log('PASS evicted shell preserves original service-unavailable response');

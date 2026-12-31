@@ -508,6 +508,7 @@ function VideoMessagePlayer({ videoUrl }) {
 
 function RegularVideoPlayer({ videoUrl, onOpen }) {
   const videoRef = useRef(null);
+  const fullscreenRequest = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -534,6 +535,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     video.addEventListener('ended', onEnded);
 
     return () => {
+      fullscreenRequest.current = null;
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       video.removeEventListener('play', onPlay);
@@ -569,6 +571,27 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     if (!video) return;
     video.muted = !video.muted;
     setIsMuted(video.muted);
+  };
+
+  const openFullscreen = async event => {
+    event.stopPropagation();
+    const video = videoRef.current;
+    if (!video) return;
+    const request = {};
+    fullscreenRequest.current = request;
+    if (typeof video.requestFullscreen === 'function') {
+      try {
+        await video.requestFullscreen();
+        return;
+      } catch {
+        // Some embedded browsers expose the API but reject fullscreen.
+      }
+    }
+    if (!onOpen || fullscreenRequest.current !== request || videoRef.current !== video ||
+        video.getAttribute('src') !== videoUrl) return;
+    // The fallback viewer owns a second player. Don't leave this one audible.
+    video.pause();
+    onOpen(videoUrl);
   };
 
   const formatVideoTime = (secs) => {
@@ -645,17 +668,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
         <button
           type="button"
           className="regular-video-ctrl-btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            const video = videoRef.current;
-            if (video && typeof video.requestFullscreen === 'function') {
-              video.requestFullscreen().catch(() => {
-                onOpen?.(videoUrl);
-              });
-            } else if (onOpen) {
-              onOpen(videoUrl);
-            }
-          }}
+          onClick={openFullscreen}
           title="Во весь экран"
         >
           <Maximize2 size={15} />

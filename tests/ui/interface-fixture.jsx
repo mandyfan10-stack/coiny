@@ -109,7 +109,10 @@ function Harness() {
     ...(surface === 'pending-creation' ? { createChat: actions.createChat } : {}),
     ...(surface === 'group-preferences' ? { deleteChat: actions.deleteChat, updateChatSettings: actions.updateChatSettings } : {}),
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
-    openSavedMessages: () => ui.setActiveChatId('saved'),
+    openSavedMessages: async ({ activate = true } = {}) => {
+      if (activate) ui.setActiveChatId('saved');
+      return chats.find(item => item.id === 'saved');
+    },
     sendMessage: (text, replyTo, media) => updateMessages(activeChat.id, previous => [...previous, message('sent-' + previous.length, text, self, 23, { replyTo, media })]),
     ...(surface === 'recording-transport' ? { sendMessage: actions.sendMessage } : {}),
     ...(surface === 'recording-retry' ? { sendMessage: (text, replyTo, media, _blob, _type, id) => {

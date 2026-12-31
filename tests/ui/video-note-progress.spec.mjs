@@ -130,3 +130,68 @@ test('sound control fits inside the round clip and works independently by touch 
   await expect.poll(() => media.evaluate(el => [el.paused, el.muted])).toEqual([true, false]);
   await expect(page.getByRole('dialog', { name: 'Действия с сообщением' })).toHaveCount(0);
 });
+
+// A 10s, locally generated black clip with a quiet sine tone exercises both playback owners.
+const fullscreenClip = '/tests/ui/assets/fullscreen-test.mp4';
+
+test('fullscreen fallback pauses the inline video instead of playing two copies', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, [message('clip', 'Видео', { media: fullscreenClip })]);
+  const bubble = page.locator('[data-message-id="clip"]');
+  const inline = bubble.locator('.regular-video-element');
+  await expect.poll(() => inline.evaluate(el => el.readyState)).toBeGreaterThanOrEqual(2);
+  // Only the platform fullscreen boundary is simulated; both players are native video elements.
+  await inline.evaluate(el => { el.requestFullscreen = undefined; });
+  await bubble.getByRole('button', { name: 'Воспроизвести видео', exact: true }).click();
+  await expect.poll(() => inline.evaluate(el => !el.paused && el.currentTime > 0)).toBe(true);
+  await bubble.locator('[title="Во весь экран"]').click();
+  const viewer = page.getByRole('dialog', { name: 'Просмотр видео' });
+  await expect(viewer).toBeVisible();
+  await expect.poll(() => viewer.locator('video').evaluate(el => el.readyState)).toBeGreaterThanOrEqual(2);
+  expect(await inline.evaluate(el => el.paused)).toBe(true);
+  await viewer.getByRole('button', { name: 'Закрыть просмотр' }).click();
+  await expect(viewer).toHaveCount(0);
+  await expect(bubble.getByRole('button', { name: 'Воспроизвести видео', exact: true })).toBeVisible();
+});
+
+test('a late native fullscreen rejection cannot reopen a video after leaving its chat', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, [message('clip', 'Видео', { media: fullscreenClip })]);
+  const bubble = page.locator('[data-message-id="clip"]');
+  await bubble.locator('video').evaluate(el => {
+    el.requestFullscreen = () => new Promise((_resolve, reject) => {
+      window.rejectFullscreen = () => reject(new TypeError('Fullscreen unavailable'));
+    });
+  });
+  await bubble.locator('[title="Во весь экран"]').click();
+  await page.waitForFunction(() => typeof window.rejectFullscreen === 'function');
+  await page.evaluate(() => window.__messengerTest.select('b'));
+  await expect(bubble).toHaveCount(0);
+  await page.evaluate(async () => {
+    window.rejectFullscreen();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(page.getByRole('dialog', { name: 'Просмотр видео' })).toHaveCount(0);
+});
+
+test('successful native fullscreen keeps inline playback, a current rejection uses the viewer', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, [message('clip', 'Видео', { media: fullscreenClip })]);
+  const bubble = page.locator('[data-message-id="clip"]');
+  const inline = bubble.locator('.regular-video-element');
+  await expect.poll(() => inline.evaluate(el => el.readyState)).toBeGreaterThanOrEqual(2);
+  await inline.evaluate(el => {
+    el.requestFullscreen = () => { el.dataset.requested = 'yes'; return Promise.resolve(); };
+  });
+  await bubble.getByRole('button', { name: 'Воспроизвести видео', exact: true }).click();
+  await expect.poll(() => inline.evaluate(el => !el.paused && el.currentTime > 0)).toBe(true);
+  await bubble.locator('[title="Во весь экран"]').click();
+  await expect(inline).toHaveAttribute('data-requested', 'yes');
+  expect(await inline.evaluate(el => el.paused)).toBe(false);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await inline.evaluate(el => { el.requestFullscreen = () => Promise.reject(new TypeError('Not available')); });
+  await bubble.locator('[title="Во весь экран"]').click();
+  await expect(page.getByRole('dialog', { name: 'Просмотр видео' })).toBeVisible();
+  expect(await inline.evaluate(el => el.paused)).toBe(true);
+});

@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useLayoutEffect, useState, useCallback } from 'react';
 import { useChat } from '../context/ChatContext';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured } from '../supabaseClient';
@@ -28,7 +28,9 @@ export default function MainMenuDrawer() {
     setIsDarkMode,
     setNewChatModalTab,
     renderAvatar,
-    openSavedMessages
+    openSavedMessages,
+    activeChatId,
+    setActiveChatId
   } = useChat();
   const { currentUser, updateProfile } = useAuth();
 
@@ -81,9 +83,16 @@ export default function MainMenuDrawer() {
   const [isUploading, setIsUploading] = useState(false);
   const [isOpeningSaved, setIsOpeningSaved] = useState(false);
   const [savedError, setSavedError] = useState('');
-  const savedSessionRef = useRef({ userId: currentUser?.id });
-  if (savedSessionRef.current.userId !== currentUser?.id) savedSessionRef.current = { userId: currentUser?.id };
-  useEffect(() => { setIsOpeningSaved(false); setSavedError(''); }, [currentUser?.id]);
+  // Loading the user's notes may outlive this drawer. A later visit can reuse
+  // that load, but only its own explicit click may navigate or show an error.
+  const savedLoad = useRef(null);
+  const savedIntent = useRef(null);
+  useLayoutEffect(() => () => { savedLoad.current = null; }, [currentUser?.id]);
+  useLayoutEffect(() => {
+    setIsOpeningSaved(false);
+    setSavedError('');
+    return () => { savedIntent.current = null; };
+  }, [isDrawerOpen, currentUser?.id, activeChatId]);
   const avatarInputRef = useRef(null);
 
   const handleAvatarUpload = async (e) => {
@@ -113,21 +122,30 @@ export default function MainMenuDrawer() {
   if (!currentUser) return null;
 
   const handleOpenSavedMessages = async () => {
-    if (isOpeningSaved) return;
-    const session = savedSessionRef.current;
+    if (savedIntent.current) return;
+    const intent = Symbol();
+    savedIntent.current = intent;
     setIsOpeningSaved(true);
     setSavedError('');
+    let load;
     try {
-      const saved = await openSavedMessages?.();
-      if (savedSessionRef.current !== session) return;
+      load = savedLoad.current ?? openSavedMessages({ activate: false });
+      savedLoad.current = load;
+      const saved = await load;
+      if (savedIntent.current !== intent) return;
       if (!saved?.id) throw new Error('Saved messages unavailable');
+      setActiveChatId(saved.id);
       setIsDrawerOpen(false);
     } catch (e) {
-      if (savedSessionRef.current !== session) return;
+      if (savedIntent.current !== intent) return;
       console.error("Failed to open/create Saved Messages chat", e);
       setSavedError('Не удалось открыть Избранное. Попробуйте ещё раз.');
     } finally {
-      if (savedSessionRef.current === session) setIsOpeningSaved(false);
+      if (savedLoad.current === load) savedLoad.current = null;
+      if (savedIntent.current === intent) {
+        savedIntent.current = null;
+        setIsOpeningSaved(false);
+      }
     }
   };
 

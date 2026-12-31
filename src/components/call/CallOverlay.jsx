@@ -440,13 +440,18 @@ export default function CallOverlay() {
         ...(cardPos
           ? {
               position: 'absolute',
-              left: `${cardPos.x}px`,
-              top: `${cardPos.y}px`,
+              left: `clamp(12px, ${cardPos.x}px, calc(100% - var(--call-width) - 12px))`,
+              top: `clamp(12px, ${cardPos.y}px, calc(100% - var(--call-height) - 12px))`,
               margin: 0
             }
           : {}),
-        width: `${hasVideo && viewMode === 'spotlight' ? Math.max(cardSize.width, 540) : cardSize.width}px`,
-        height: `${hasVideo ? Math.max(cardSize.height, 460) : cardSize.height}px`,
+        // Spotlight can grow beyond the saved voice size. Bound size and
+        // position using the same dimensions, including during viewport changes.
+        '--call-width': `min(${hasVideo && viewMode === 'spotlight' ? Math.max(cardSize.width, 540) : cardSize.width}px, calc(100% - 24px))`,
+        '--call-height': `min(${Math.max(cardSize.height, hasVideo ? 460 : 420)}px, calc(100% - 24px))`,
+        width: 'var(--call-width)',
+        height: 'var(--call-height)',
+        boxSizing: 'border-box',
         transition:
           isDraggingCard.current || isResizing.current
             ? 'none'

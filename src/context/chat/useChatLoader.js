@@ -422,6 +422,7 @@ export function useChatLoader({
     const existingChat = chatsRef.current.find((chat) => chat.id === chatId);
     const initialMessages = existingChat?.messages || [];
     const request = {
+      loadingHistory: true,
       baselineReactions: new Map(initialMessages.map((message) => [message.id, message.reactions])),
       pendingIds: new Set(initialMessages.filter((message) => message.isPending || message.isOptimistic || message.isFailed).map((message) => message.id))
     };
@@ -533,6 +534,7 @@ export function useChatLoader({
         setHistoryLoadStatus((prev) => ({ ...prev, [chatId]: 'error' }));
       }
     } finally {
+      request.loadingHistory = false;
       if (isCurrentRequest()) {
         setIsSyncing((prev) => ({ ...prev, [chatId]: false }));
         setIsChatLoading((prev) => ({ ...prev, [chatId]: false }));
@@ -546,8 +548,23 @@ export function useChatLoader({
     const pagination = messagePagination[chatId];
     if (!chat || pagination?.loading || pagination?.hasMore === false || !chat.messages?.length) return 0;
 
+    // A successful foreground refresh owns both the authoritative range and
+    // its next cursor. An archive page already in flight belongs to the old
+    // snapshot; a failed refresh, however, must not invalidate useful work.
+    const headSnapshot = historySnapshotsRef.current.get(chatId);
+    const isCurrentArchive = () => isCurrentSession() && historySnapshotsRef.current.get(chatId) === headSnapshot;
+    const updateArchivePage = (fields) => setMessagePagination(prev => isCurrentArchive()
+      ? { ...prev, [chatId]: { ...prev[chatId], ...fields } } : prev);
+    const markHistorical = (row) => {
+      // Hydrating an old row during a foreground request is not a new INSERT.
+      // Let that snapshot reconcile it while preserving actual live arrivals.
+      const request = loadRequestsRef.current.get(chatId);
+      if (request?.loadingHistory && !isLocalPending(row) && !request.baselineReactions.has(row.id)) {
+        request.baselineReactions.set(row.id, row.reactions);
+      }
+    };
     const deleteCursor = deletions.checkpoint();
-    setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: true } }));
+    updateArchivePage({ loading: true });
     try {
       // Pending messages never become history cursors. Keep the server cursor
       // separate from cached history so cache gaps cannot skip server rows.
@@ -558,40 +575,40 @@ export function useChatLoader({
         ? pagination?.cursor || getMessageCursor(oldestConfirmed)
         : getMessageCursor(oldestConfirmed);
       if (!oldestCursor) {
-        setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: false } }));
+        updateArchivePage({ loading: false });
         return 0;
       }
 
       // 1. Instant 0ms pagination from local IndexedDB cache
       const cachedOlder = await getCachedMessagesBeforeTimestamp(chatId, oldestCursor, 30, currentUserId);
-      if (!isCurrentSession()) return 0;
+      if (!isCurrentArchive()) return 0;
       const knownIds = new Set(chat.messages.map((message) => message.id));
       const unseenCached = excludeDeleted(cachedOlder, chatId, deleteCursor).filter((message) => !knownIds.has(message.id));
       if (unseenCached.length > 0) {
         markSnapshot(unseenCached, snapshotReactionArrays.current);
         setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
-          if (c.id !== chatId || !isCurrentSession()) return c;
+          if (c.id !== chatId || !isCurrentArchive()) return c;
           const currentMessages = Array.isArray(c.messages) ? c.messages : [];
           const known = new Set(currentMessages.map((message) => message.id));
-          const candidates = [...excludeDeleted(unseenCached, chatId, deleteCursor).filter((message) => !known.has(message.id)), ...currentMessages].sort(compareMessages);
+          const added = excludeDeleted(unseenCached, chatId, deleteCursor).filter(message => !known.has(message.id));
+          added.forEach(markHistorical);
+          const candidates = [...added, ...currentMessages].sort(compareMessages);
           const finalMessages = preserveMessageRevisions(c.messages || [], candidates);
           return { ...c, messages: finalMessages };
         }));
-        setMessagePagination((prev) => ({ ...prev, [chatId]: {
-          ...prev[chatId], loading: false, hasMore: true
-        } }));
+        updateArchivePage({ loading: false, hasMore: true });
         return unseenCached.length;
       }
 
       // 2. If local cache is exhausted or offline, handle network
       if (!navigator.onLine) {
-        setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: false } }));
+        updateArchivePage({ loading: false });
         return 0;
       }
 
       const baseline = new Map(chat.messages.map(message => [message.id, message]));
       const olderRaw = await dataService.loadChatMessages(chatId, 30, oldestCursor);
-      if (!isCurrentSession()) return 0;
+      if (!isCurrentArchive()) return 0;
       if (!Array.isArray(olderRaw)) throw new Error('Некорректный ответ сервера при загрузке истории.');
       const older = olderRaw;
 
@@ -607,7 +624,7 @@ export function useChatLoader({
       const decrypted = await Promise.all(
         older.map((message) => decryptMessageFields(readStateForViewer(message, currentUserId, dataService.isLive()), sharedKey, chat.type === 'personal'))
       );
-      if (!isCurrentSession()) return 0;
+      if (!isCurrentArchive()) return 0;
 
       // A stale opening read may still hold these exact deleted rows even
       // after the archive's authoritative SELECT has resolved. Invalidate
@@ -617,7 +634,7 @@ export function useChatLoader({
         deletions.confirm(chatId, id);
       }
       setChats((prev) => (Array.isArray(prev) ? prev : []).map((c) => {
-        if (c.id !== chatId || !isCurrentSession()) return c;
+        if (c.id !== chatId || !isCurrentArchive()) return c;
         const currentMessages = Array.isArray(c.messages) ? c.messages : [];
         const byId = new Map(currentMessages.map(message => [message.id, message]));
         const prunedIds = staleArchiveIds(currentMessages, baseline, decrypted, oldestCursor, 30);
@@ -627,6 +644,7 @@ export function useChatLoader({
           // Don't resurrect a row removed, or roll back reactions received, while the page was in flight.
           if (!existing && baseline.has(incoming.id)) continue;
           const confirmed = reconcileConfirmed(existing, incoming, existing && baseline.get(incoming.id)?.reactions !== existing.reactions);
+          if (!existing) markHistorical(confirmed);
           byId.set(incoming.id, confirmed);
         }
         const finalMessages = preserveMessageRevisions(currentMessages, [...byId.values()].sort(compareMessages));
@@ -635,15 +653,13 @@ export function useChatLoader({
         return { ...c, messages: finalMessages };
       }));
       // The next page starts before the raw server page, even if its first row was deleted.
-      setMessagePagination((prev) => ({ ...prev, [chatId]: {
-        loading: false, hasMore: older.length === 30, cursor: getMessageCursor(decrypted[0]) || oldestCursor
-      } }));
+      updateArchivePage({ loading: false, hasMore: older.length === 30, cursor: getMessageCursor(decrypted[0]) || oldestCursor });
       // A full, now-deleted page still made progress; saved-position restore must keep paging.
       return decrypted.length;
     } catch (error) {
-      if (!isCurrentSession()) return 0;
+      if (!isCurrentArchive()) return 0;
       console.error('Failed to load older messages', error);
-      setMessagePagination((prev) => ({ ...prev, [chatId]: { ...prev[chatId], loading: false } }));
+      updateArchivePage({ loading: false });
       return 0;
     }
   }, [currentUser, currentUserId, isCurrentSession, deletions, messagePagination, setSessionSharedKeys, setChats, chatsRef, e2eePrivateKeyRef, sharedKeysCacheRef]);

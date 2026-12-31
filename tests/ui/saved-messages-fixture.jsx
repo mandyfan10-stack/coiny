@@ -24,6 +24,7 @@ dataService.fetchChats = async owner => {
   return [source, ...(control.available ? [{ ...notes(owner), ...(control.untrusted ? { members: [{ id: owner }, { id: 'peer' }] } : {}) }] : [])];
 };
 dataService.loadChatMessages = async () => [];
+dataService.fetchUnreadChatCounts = async () => new Map();
 dataService.fetchStickers = async () => [];
 dataService.fetchStories = async () => [];
 dataService.markMessagesAsRead = async () => 0;
@@ -47,6 +48,7 @@ function Observe() {
   const chat = useChat();
   control.chat = chat;
   return <><button onClick={() => chat.setIsDrawerOpen(true)}>Меню</button>
+    <button onClick={() => chat.setActiveChatId('source')}>Разговор</button>
     <p data-testid="active-chat">{chat.activeChat?.id || 'none'}</p>
     <p data-testid="loaded">{chat.chats.length}</p><MainMenuDrawer/></>;
 }

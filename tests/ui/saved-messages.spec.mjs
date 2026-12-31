@@ -63,3 +63,36 @@ for (const phase of ['Rpc', 'Fetch']) {
     await expect.poll(() => page.evaluate(() => window.__saved.chat.chats.some(c => c.id === 'saved-self'))).toBe(false);
   });
 }
+
+test('dismissed Saved Messages request cannot replace another chat or close a reopened menu', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.__saved.holdRpc = true; });
+  await saved(page).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__saved.releaseRpc)).toBe('function');
+  await page.getByRole('button', { name: 'Закрыть меню' }).click();
+  await page.getByRole('button', { name: 'Разговор', exact: true }).click();
+  await expect(page.getByTestId('active-chat')).toHaveText('source');
+  await page.getByRole('button', { name: 'Меню', exact: true }).click();
+  await page.evaluate(() => window.__saved.releaseRpc());
+  // The committed chat is still allowed to appear in the authoritative list.
+  await expect(page.getByTestId('loaded')).toHaveText('2');
+  await expect(page.getByTestId('active-chat')).toHaveText('source');
+  await expect(page.locator('.drawer-overlay')).toHaveClass(/open/);
+  await expect(saved(page)).toBeEnabled();
+});
+
+test('a fresh Saved Messages click adopts the pending request without creating twice', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.__saved.holdRpc = true; });
+  await saved(page).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__saved.releaseRpc)).toBe('function');
+  await page.getByRole('button', { name: 'Закрыть меню' }).click();
+  await page.getByRole('button', { name: 'Меню', exact: true }).click();
+  await expect(saved(page)).toBeEnabled();
+  await saved(page).click();
+  await expect(page.getByRole('button', { name: 'Открытие…' })).toBeDisabled();
+  await page.evaluate(() => window.__saved.releaseRpc());
+  await expect(page.getByTestId('active-chat')).toHaveText('saved-self');
+  await expect(page.locator('.drawer-overlay')).not.toHaveClass(/open/);
+  expect(await page.evaluate(() => window.__saved.rpcCalls)).toBe(1);
+});

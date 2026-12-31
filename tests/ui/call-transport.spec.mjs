@@ -1254,3 +1254,46 @@ for (const group of [false, true]) {
     }
   });
 }
+
+test('floating video controls stay reachable after docking a voice call and narrowing the window', async ({page, browserName, isMobile}) => {
+  await page.setViewportSize({ width: 820, height: 680 });
+  await openCallerOverlayCall(page);
+  const card = page.locator('.call-card');
+  const drag = async (locator, deltaX, deltaY) => {
+    const box = await locator.boundingBox();
+    const x = box.x + 5, y = box.y + box.height / 2;
+    if (isMobile) {
+      await touchOn(locator, 'touchstart', x, y);
+      await touchOn(locator, 'touchmove', x + deltaX, y + deltaY);
+      await touchOn(locator, 'touchend', x + deltaX, y + deltaY);
+      return;
+    }
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x + deltaX, y + deltaY, { steps: 4 }); await page.mouse.up();
+  };
+  const header = page.locator('.call-header-chat-name');
+  await drag(header, 390, 180);
+  expect((await card.boundingBox()).x).toBeGreaterThan(450);
+  await page.getByTitle('Включить камеру', {exact:true}).click();
+  await expect(page.locator('.discord-stage-video')).toBeVisible();
+  await expect.poll(async () => Math.round((await card.boundingBox()).width)).toBe(540);
+  const fits = () => card.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  });
+  await expect.poll(fits).toBe(true);
+  // Start the next drag at the rendered, clamped location, not the pre-video anchor.
+  const before = await card.boundingBox();
+  await drag(header, -44, -30);
+  await expect.poll(async () => Math.round((await card.boundingBox()).x - before.x)).toBe(-44);
+  await drag(page.getByTitle('Растянуть окно'), 30, 0);
+  await expect.poll(async () => Math.round((await card.boundingBox()).width)).toBe(570);
+  await page.setViewportSize({width:504,height:582});
+  await expect.poll(fits).toBe(true);
+  await page.getByTitle('Свернуть', {exact:true}).click();
+  await page.getByRole('button', {name:/Развернуть звонок/}).click();
+  await expect.poll(fits).toBe(true);
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+  await page.getByTitle('Завершить звонок', {exact:true}).click();
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+});

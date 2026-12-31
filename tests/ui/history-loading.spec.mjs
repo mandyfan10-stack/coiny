@@ -611,3 +611,45 @@ for (const network of ['unavailable', 'partial']) {
     expect((await page.evaluate(() => window.__messengerTest.cache.legacy())).some(row => row.id.startsWith('deleted-'))).toBe(false);
   });
 }
+
+for (const archiveFirst of [true, false]) test(`a late archive cannot resurrect deleted history when ${archiveFirst ? 'archive' : 'reconnect'} settles first`, async ({ page }) => {
+  await openChat(page);
+  await complete(page, 'cache', 'a', []);
+  const latest = Array.from({ length: 100 }, (_, i) => message('recent-' + i, 'Из истории ' + i, 30 + i));
+  await complete(page, 'network', 'a', latest);
+  await expect.poll(async () => (await state(page)).status.a).toBe('loaded');
+  const body = page.locator('.chat-body');
+  await body.dispatchEvent('wheel', { deltaY: -2000 });
+  await body.evaluate(node => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect.poll(() => page.evaluate(() => window.__messengerTest.requests[2]?.cursor?.id)).toBe('recent-0');
+
+  // While the archive page is in flight, reconnect reconciles a database
+  // snapshot that now contains just one surviving message for this chat.
+  await page.evaluate(() => { void window.__messengerTest.load('a', { reconcile: true }); });
+  const survivor = latest.at(-1);
+  const obsolete = message('obsolete-archive', 'Уже удалено на другом устройстве');
+  // The head request also overlaps an actual new arrival in chat state.
+  // Its identity is present in the old page, so it must not be reclassified
+  // as mere archive hydration just because the older SELECT returns it.
+  const live = message('live-arrival', 'Пришло во время синхронизации', 1);
+  await page.evaluate(row => {
+    const f = window.__messengerTest;
+    f.replaceMessages('a', [row, ...f.state.chats[0].messages]);
+  }, live);
+  await expect(body.locator('[data-message-id="live-arrival"]')).toBeAttached();
+  if (archiveFirst) {
+    await completeIndex(page, 2, [obsolete, live]);
+    await expect.poll(async () => (await state(page)).pagination.a.cursor?.id).toBe(obsolete.id);
+  }
+  await completeIndex(page, 3, [survivor]);
+  await expect.poll(async () => (await state(page)).chats[0].messages.map(m => m.id)).toEqual([live.id, survivor.id]);
+  if (!archiveFirst) await completeIndex(page, 2, [obsolete, live]);
+  // The promise chain and deferred React commit must actually have run.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect((await state(page)).pagination.a).toMatchObject({ loading: false, hasMore: false, cursor: { id: survivor.id } });
+  await expect(body.locator('[data-message-id="obsolete-archive"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => {
+    const { cache } = window.__messengerTest;
+    return (await Promise.all([cache.read(), cache.legacy()])).map(rows => rows.map(m => m.id));
+  })).toEqual([[live.id, survivor.id], [live.id, survivor.id]]);
+});

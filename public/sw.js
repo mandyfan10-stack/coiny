@@ -30,6 +30,31 @@ if (shell) {
   const assets = new Set(shell.files.map(([path]) => urlOf(path)));
   assets.delete(snapshot);
 
+  // A fetch resolves at the headers. For Coiny's small public entry document, verify
+  // its body finishes under the same deadline before exposing it as the navigation.
+  // Read only a bounded prefix on a clone; preserve the browser's original response,
+  // headers and URL. Large streaming documents, non-HTML and redirects pass through.
+  const checkLaunchBody = async response => {
+    // The installed entry is ~3.2 KiB. Stop after the first page-sized prefix:
+    // some mobile engines buffer later network chunks while a response is teed.
+    const maxBytes = 4 * 1024;
+    if (response.status !== 200 || response.redirected || !response.body
+      || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || '')
+      || Number(response.headers.get('content-length')) > maxBytes) return response;
+    const reader = response.clone().body.getReader();
+    try {
+      let bytes = 0;
+      while (bytes < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) return response;
+        bytes += value.byteLength;
+      }
+      // Never await tee cancellation: the other branch belongs to the navigation.
+      void reader.cancel().catch(() => {});
+      return response;
+    } finally { reader.releaseLock(); }
+  };
+
   self.addEventListener('install', event => {
     // All-or-nothing. The public, content-addressed shell is never an authenticated
     // fetch of the current user's page. Reject redirects or mismatched deployments.
@@ -67,13 +92,15 @@ if (shell) {
         if (req.signal.aborted) cancel();
         let timer, response;
         const readInstalled = () => caches.match(snapshot, { cacheName }).catch(() => undefined);
-        const live = fetch(req, { signal: abort.signal });
+        const network = fetch(req, { signal: abort.signal });
+        const live = network.then(checkLaunchBody);
         try {
           const deadline = new Promise(resolve => {
             timer = setTimeout(async () => {
               const cached = await readInstalled();
-              // When evicted, keep waiting for the original request (no second fetch).
-              resolve(cached ? { cached } : live);
+              // When evicted, release the original request/stream even if body
+              // inspection hasn't finished. Never issue a second navigation fetch.
+              resolve(cached ? { cached } : network);
             }, 4000);
           });
           const first = await Promise.race([live, deadline]);

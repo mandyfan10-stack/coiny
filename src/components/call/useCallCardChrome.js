@@ -55,9 +55,8 @@ export function useCallCardChrome(callStatus) {
     const dx = e.clientX - resizeStart.current.x;
     const dy = e.clientY - resizeStart.current.y;
     setCardSize(() => {
-      // cardPos read via closure on mousedown path — use functional width clamp with window
-      const maxW = window.innerWidth - 12;
-      const maxH = window.innerHeight - 12;
+      const maxW = window.innerWidth - 24;
+      const maxH = window.innerHeight - 24;
       return {
         width: Math.max(320, Math.min(maxW, sizeStart.current.width + dx)),
         height: Math.max(400, Math.min(maxH, sizeStart.current.height + dy))
@@ -69,9 +68,9 @@ export function useCallCardChrome(callStatus) {
     e.preventDefault();
     e.stopPropagation();
     resizeStart.current = { x: e.clientX, y: e.clientY };
-    sizeStart.current = { ...cardSize };
+    sizeStart.current = e.currentTarget.closest('.call-card').getBoundingClientRect();
     beginGesture(isResizing, 'mouse', handleResizeMouseMove);
-  }, [cardSize, handleResizeMouseMove, beginGesture]);
+  }, [handleResizeMouseMove, beginGesture]);
 
   const handleResizeTouchMove = useCallback((e) => {
     if (!isResizing.current) return;
@@ -80,8 +79,8 @@ export function useCallCardChrome(callStatus) {
     const dx = touch.clientX - resizeStart.current.x;
     const dy = touch.clientY - resizeStart.current.y;
     setCardSize({
-      width: Math.max(320, Math.min(window.innerWidth - 12, sizeStart.current.width + dx)),
-      height: Math.max(400, Math.min(window.innerHeight - 12, sizeStart.current.height + dy))
+      width: Math.max(320, Math.min(window.innerWidth - 24, sizeStart.current.width + dx)),
+      height: Math.max(400, Math.min(window.innerHeight - 24, sizeStart.current.height + dy))
     });
   }, []);
 
@@ -89,9 +88,9 @@ export function useCallCardChrome(callStatus) {
     e.stopPropagation();
     const touch = e.touches[0];
     resizeStart.current = { x: touch.clientX, y: touch.clientY };
-    sizeStart.current = { ...cardSize };
+    sizeStart.current = e.currentTarget.closest('.call-card').getBoundingClientRect();
     beginGesture(isResizing, 'touch', handleResizeTouchMove);
-  }, [cardSize, handleResizeTouchMove, beginGesture]);
+  }, [handleResizeTouchMove, beginGesture]);
 
   const handleCardMouseMove = useCallback((e) => {
     if (!isDraggingCard.current) return;
@@ -99,20 +98,20 @@ export function useCallCardChrome(callStatus) {
     const dy = e.clientY - cardDragStart.current.y;
     let newX = cardElementStart.current.x + dx;
     let newY = cardElementStart.current.y + dy;
-    const maxX = window.innerWidth - cardSize.width - 12;
-    const maxY = window.innerHeight - cardSize.height - 12;
+    const maxX = window.innerWidth - cardElementStart.current.width - 12;
+    const maxY = window.innerHeight - cardElementStart.current.height - 12;
     newX = Math.max(12, Math.min(newX, maxX));
     newY = Math.max(12, Math.min(newY, maxY));
     setCardPos({ x: newX, y: newY });
-  }, [cardSize.height, cardSize.width]);
+  }, []);
 
   const handleCardMouseDown = useCallback((e) => {
     if (e.target.closest('button') || e.target.closest('.local-video-preview') || e.target.closest('.call-resize-handle')) return;
     e.preventDefault();
     cardDragStart.current = { x: e.clientX, y: e.clientY };
-    cardElementStart.current = { x: cardPos?.x || 0, y: cardPos?.y || 0 };
+    cardElementStart.current = e.currentTarget.getBoundingClientRect();
     beginGesture(isDraggingCard, 'mouse', handleCardMouseMove);
-  }, [cardPos, handleCardMouseMove, beginGesture]);
+  }, [handleCardMouseMove, beginGesture]);
 
   const handleCardTouchMove = useCallback((e) => {
     if (!isDraggingCard.current) return;
@@ -122,20 +121,20 @@ export function useCallCardChrome(callStatus) {
     const dy = touch.clientY - cardDragStart.current.y;
     let newX = cardElementStart.current.x + dx;
     let newY = cardElementStart.current.y + dy;
-    const maxX = window.innerWidth - cardSize.width - 12;
-    const maxY = window.innerHeight - cardSize.height - 12;
+    const maxX = window.innerWidth - cardElementStart.current.width - 12;
+    const maxY = window.innerHeight - cardElementStart.current.height - 12;
     newX = Math.max(12, Math.min(newX, maxX));
     newY = Math.max(12, Math.min(newY, maxY));
     setCardPos({ x: newX, y: newY });
-  }, [cardSize.height, cardSize.width]);
+  }, []);
 
   const handleCardTouchStart = useCallback((e) => {
     if (e.target.closest('button') || e.target.closest('.local-video-preview') || e.target.closest('.call-resize-handle')) return;
     const touch = e.touches[0];
     cardDragStart.current = { x: touch.clientX, y: touch.clientY };
-    cardElementStart.current = { x: cardPos?.x || 0, y: cardPos?.y || 0 };
+    cardElementStart.current = e.currentTarget.getBoundingClientRect();
     beginGesture(isDraggingCard, 'touch', handleCardTouchMove);
-  }, [cardPos, handleCardTouchMove, beginGesture]);
+  }, [handleCardTouchMove, beginGesture]);
 
   const handleBubbleMouseMove = useCallback((e) => {
     if (!isDraggingBubble.current) return;
@@ -213,17 +212,10 @@ export function useCallCardChrome(callStatus) {
         x: Math.min(prev.x, window.innerWidth - 70),
         y: Math.min(prev.y, window.innerHeight - 70)
       }));
-      setCardPos((prev) => {
-        if (!prev) return prev;
-        return {
-          x: Math.max(12, Math.min(prev.x, window.innerWidth - cardSize.width - 12)),
-          y: Math.max(12, Math.min(prev.y, window.innerHeight - cardSize.height - 12))
-        };
-      });
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [cardSize.height, cardSize.width]);
+  }, []);
 
   return {
     cardPos,
