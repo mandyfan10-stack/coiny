@@ -165,3 +165,42 @@ test('story retry after a lost acknowledgement keeps the first caption and one p
   await expect(studio).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tg-stories-mock')).filter(row => row.caption === 'Исходная подпись').length)).toBe(1);
 });
+
+test('confirming IME text in a story caption does not publish the unfinished story', async ({ browserName, page, context }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await page.goto('/?mock=1');
+  await page.getByRole('button', { name: /Быстрый вход в демо-режим/ }).click();
+  await page.getByRole('button', { name: 'Моя история', exact: true }).click();
+  const studio = page.locator('.story-studio-overlay.open');
+  await studio.locator('input[type=file]').setInputFiles('public/logo192.png');
+  const caption = studio.getByPlaceholder('Добавить подпись...');
+  await caption.focus();
+  if (browserName === 'chromium') {
+    // Engine-level composition: an unguarded native form can submit on this Enter.
+    const ime = await context.newCDPSession(page);
+    try {
+      await ime.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 });
+      await caption.press('Enter');
+      await expect(caption).toBeEditable();
+      await ime.send('Input.insertText', { text: '日本' });
+      await expect(caption).toHaveValue('日本');
+    } finally { await ime.detach(); }
+  } else {
+    // Playwright cannot open a native WebKit candidate window. Cover composing
+    // and end-of-composition key signals and verify native submit is suppressed.
+    await caption.fill('にほ');
+    for (const flags of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+      const canceled = await caption.evaluate((input, flags) => !input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', ...flags, bubbles: true, cancelable: true
+      })), flags);
+      expect(canceled).toBe(true);
+      await expect(caption).toBeEditable();
+    }
+  }
+  await caption.fill('日本の写真');
+  await caption.press('Enter');
+  await expect(studio).toHaveCount(0);
+  const own = await page.evaluate(() => JSON.parse(localStorage.getItem('tg-stories-mock'))
+    .filter(row => ['にほ', '日本の写真'].includes(row.caption)).map(row => row.caption));
+  expect(own).toEqual(['日本の写真']);
+});

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 
 const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
@@ -124,14 +125,38 @@ test('mock CI exercises the installed service worker after browser installation'
   assert.ok(installed >= 0 && job.indexOf('run: node tests/pwa/offline.mjs') > installed);
 });
 
-test('mock job reserves separate time for slow browser provisioning and the UI matrix', () => {
-  const job = workflow.slice(workflow.indexOf('  mock-ui-e2e:'), workflow.indexOf('  supabase:'));
-  const jobLimit = Number(job.match(/^    timeout-minutes: (\d+)$/m)?.[1]);
-  const matrix = job.split('      - name: Test settings and responsive chat UI\n')[1]?.split('      - name: ')[0];
-  assert.ok(matrix, 'missing mock UI matrix');
-  const matrixLimit = Number(matrix.match(/^        timeout-minutes: (\d+)$/m)?.[1]);
-  assert.match(matrix, /^        run: npm run test:ui$/m);
-  assert.equal(matrixLimit, 35, 'keep the independent UI timeout');
-  // One hosted run spent 40m13s reaching the matrix. Leave time for the final smoke and diagnostics too.
-  assert.ok(jobLimit >= matrixLimit + 45, 'reserve 45 minutes outside the matrix for setup, smoke and cleanup');
+const mockLanes = workflow.split('\n  mock-ui-lanes:\n')[1].split('\n  supabase:\n')[0];
+const mockGate = workflow.split('\n  mock-ui-e2e:\n')[1].split('\n  mock-ui-lanes:\n')[0];
+
+test('the original required mock status rejects every non-success matrix result', () => {
+  assert.match(mockGate, /^    name: Mock UI E2E$/m);
+  assert.match(mockGate, /^    if: \$\{\{ always\(\) \}\}$/m);
+  assert.match(mockGate, /^    needs: mock-ui-lanes$/m);
+  assert.match(mockGate, /MOCK_RESULT: \$\{\{ needs\.mock-ui-lanes\.result \}\}/);
+  const check = mockGate.match(/^        run: node -e "([^"]+)"$/m)?.[1];
+  assert.equal(check, "process.exitCode = Number(process.env.MOCK_RESULT !== 'success')");
+  assert.doesNotMatch(mockGate + mockLanes, /continue-on-error|--pass-with-no-tests/);
+  for (const result of ['success','failure','cancelled','skipped','']) {
+    const { status } = spawnSync(process.execPath, ['-e', check], { env: { MOCK_RESULT: result } });
+    assert.equal(status === 0, result === 'success', result || 'missing result');
+  }
+});
+
+test('both bounded UI shards and the separate PWA, scroll and final smoke lane are mandatory', () => {
+  assert.match(mockLanes, /fail-fast: false/);
+  assert.deepEqual([...mockLanes.matchAll(/- lane: (.+)/g)].map(m => m[1]), ['ui-1','ui-2','smoke']);
+  assert.deepEqual([...mockLanes.matchAll(/shard: '([^']+)'/g)].map(m => m[1]), ['1/2','2/2']);
+  const step = name => mockLanes.split('      - name: ' + name + '\n')[1]?.split('      - name: ')[0] || '';
+  const ui = step('Test settings and responsive chat UI');
+  assert.match(ui, /if: matrix\.lane != 'smoke'/);
+  assert.match(ui, /UI_SHARD: \$\{\{ matrix\.shard \}\}/);
+  assert.match(ui, /^        run: npm run test:ui -- --shard="\$UI_SHARD"$/m);
+  assert.match(ui, /^        timeout-minutes: 35$/m);
+  assert.ok(Number(mockLanes.match(/^    timeout-minutes: (\d+)$/m)?.[1]) >= 80, 'preserve the slow setup allowance');
+  for (const name of ['Test installed PWA on loopback','Build mock client','Test chat scroll restoration and pagination','Run mock UI E2E']) {
+    assert.match(step(name), /if: matrix\.lane == 'smoke'/, name);
+  }
+  assert.match(step('Test chat scroll restoration and pagination'), /run: npm run test:scroll/);
+  assert.match(step('Run mock UI E2E'), /run: npx playwright test tests\/e2e\/lazy-loading\.spec\.mjs tests\/e2e\/profile-rewards\.spec\.mjs tests\/e2e\/message-send\.spec\.mjs tests\/e2e\/mobile-recording\.spec\.mjs tests\/e2e\/settings-redesign\.spec\.mjs tests\/e2e\/bubble-geometry\.spec\.mjs$/m);
+  assert.match(step('Upload failure artifacts'), /name: playwright-mock-report-\$\{\{ matrix\.lane \}\}/);
 });

@@ -147,10 +147,33 @@ jobs:
 
   mock-ui-e2e:
     name: Mock UI E2E
+    # Keep the required status name stable. A skipped gate must not turn a
+    # failed, cancelled or skipped matrix into a successful required check.
+    if: ${{ always() }}
+    needs: mock-ui-lanes
     runs-on: ubuntu-latest
-    # Browser OS packages can take ~39 min on a slow mirror. Keep the matrix
-    # capped separately below; allow its full budget plus setup and final smoke.
+    timeout-minutes: 2
+    steps:
+      - name: Require every mock lane
+        env:
+          MOCK_RESULT: ${{ needs.mock-ui-lanes.result }}
+        run: node -e "process.exitCode = Number(process.env.MOCK_RESULT !== 'success')"
+
+  mock-ui-lanes:
+    name: Mock UI / ${{ matrix.lane }}
+    runs-on: ubuntu-latest
+    # Browser OS packages have taken ~39 min on slow mirrors. Keep their
+    # budget separate from each 35-minute UI shard, with no test exclusions.
     timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ui-1
+            shard: '1/2'
+          - lane: ui-2
+            shard: '2/2'
+          - lane: smoke
     env:
       VITE_ALLOW_MOCK: 'true'
       VITE_SUPABASE_URL: 'your-supabase-project-url'
@@ -173,26 +196,33 @@ jobs:
         run: npx playwright install --with-deps chromium webkit
 
       - name: Test installed PWA on loopback
+        if: matrix.lane == 'smoke'
         run: node tests/pwa/offline.mjs
 
       - name: Build mock client
+        if: matrix.lane == 'smoke'
         run: npm run build
 
       - name: Test chat scroll restoration and pagination
+        if: matrix.lane == 'smoke'
         run: npm run test:scroll
 
       - name: Test settings and responsive chat UI
+        if: matrix.lane != 'smoke'
         timeout-minutes: 35
-        run: npm run test:ui
+        env:
+          UI_SHARD: ${{ matrix.shard }}
+        run: npm run test:ui -- --shard="$UI_SHARD"
 
       - name: Run mock UI E2E
+        if: matrix.lane == 'smoke'
         run: npx playwright test tests/e2e/lazy-loading.spec.mjs tests/e2e/profile-rewards.spec.mjs tests/e2e/message-send.spec.mjs tests/e2e/mobile-recording.spec.mjs tests/e2e/settings-redesign.spec.mjs tests/e2e/bubble-geometry.spec.mjs
 
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-mock-report
+          name: playwright-mock-report-${{ matrix.lane }}
           path: |
             playwright-report
             test-results

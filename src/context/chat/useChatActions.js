@@ -11,12 +11,12 @@ import {
   deleteOfflineAttachment,
   saveCachedMessage,
   cacheConfirmedEdit,
+  ownsOptimisticReaction,
   deleteCachedMessage,
   updateCachedMessageFields
 } from '../../utils/indexedDbHelper';
 import { createManagedObjectUrl, revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
 import {
-  cloneReactions,
   isAllowedReactionEmoji,
   normalizeReactions,
   toggleUserReaction,
@@ -564,62 +564,70 @@ export function useChatActions({
     await deleteCachedMessage(messageId, chatId, currentUser.id);
   }, [currentUser, isCurrentSession, setChats, noteConfirmedDelete]);
 
+  const reactionQueues = useRef(new Map());
   const toggleReaction = useCallback(async (chatId, messageId, emoji) => {
-    if (!isAllowedReactionEmoji(emoji)) return;
-
+    if (!isCurrentSession() || !isAllowedReactionEmoji(emoji)) return;
+    const queue = reactionQueues.current;
+    const preceding = queue.get(messageId);
     const userKey = currentUser ? currentUser.id : 'current';
     const cacheScope = { chatId, userId: currentUser?.id };
-    let previousReactions = null;
-
-    setChats((prevChats) => prevChats.map((c) => {
-      if (c.id !== chatId) return c;
-      return {
-        ...c,
-        messages: c.messages.map((m) => {
-          if (m.id !== messageId) return m;
-          previousReactions = cloneReactions(normalizeReactions(m.reactions));
-          const next = toggleUserReaction(previousReactions, emoji, userKey);
-          updateCachedMessageFields(messageId, { reactions: next }, cacheScope);
-          return { ...m, reactions: next };
-        }),
-      };
-    }));
-
-    try {
-      if (dataService.isLive()) {
-        const serverReactions = await dataService.toggleReaction(messageId, emoji);
-        if (Array.isArray(serverReactions)) {
-          const normalized = normalizeReactions(serverReactions);
-          updateCachedMessageFields(messageId, { reactions: normalized }, cacheScope);
-          setChats((prevChats) => prevChats.map((c) => {
-            if (c.id !== chatId) return c;
-            return {
-              ...c,
-              messages: c.messages.map((m) => (
-                m.id === messageId
-                  ? { ...m, reactions: normalized }
-                  : m
-              )),
-            };
-          }));
+    const operation = (async () => {
+      // The RPC toggles, not sets. Run clicks for one row in order, while other
+      // messages and a new signed-in session remain independent.
+      if (preceding?.session === session) await preceding.operation;
+      if (!isCurrentSession()) return;
+      let original, previousReactions, optimistic;
+      const live = dataService.isLive();
+      const token = live ? crypto.randomUUID() : null;
+      const applyToRow = (chats, getNext) => chats.map(chat => chat.id !== chatId ? chat : {
+        ...chat, messages: chat.messages.map(row => {
+          if (row.id !== messageId) return row;
+          const reactions = getNext(row.reactions);
+          return reactions ? { ...row, reactions } : row;
+        })
+      });
+      setChats(previous => !isCurrentSession() ? previous : applyToRow(previous, reactions => {
+        if (!optimistic || original !== reactions) {
+          original = reactions;
+          previousReactions = normalizeReactions(reactions);
+          optimistic = toggleUserReaction(previousReactions, emoji, userKey);
         }
+        void updateCachedMessageFields(messageId, { reactions: optimistic }, { ...cacheScope, reactionToken: token });
+        return optimistic;
+      }));
+      if (!live) return;
+
+      const settle = server => {
+        const settleCache = () => {
+          const reactions = server ?? previousReactions;
+          // Rendering/eviction and IndexedDB are independent. Compare ownership
+          // of the optimistic write in each store, even if the row is gone from
+          // RAM. An account switch must never write the new viewer's history.
+          if (optimistic && reactions) void updateCachedMessageFields(messageId, { reactions }, {
+            ...cacheScope, expectedReactionToken: token, expectedReactions: optimistic
+          });
+          return reactions;
+        };
+        if (!isCurrentSession()) { settleCache(); return; }
+        setChats(previous => {
+          const next = settleCache();
+          return !next || !isCurrentSession() ? previous : applyToRow(previous,
+            reactions => ownsOptimisticReaction(reactions, token) ? next : null);
+        });
+      };
+      try {
+        const serverReactions = await dataService.toggleReaction(messageId, emoji);
+        if (Array.isArray(serverReactions)) settle(normalizeReactions(serverReactions));
+      } catch (err) {
+        console.error(err);
+        settle(null);
       }
-    } catch (err) {
-      console.error(err);
-      if (previousReactions) {
-        updateCachedMessageFields(messageId, { reactions: previousReactions }, cacheScope);
-        setChats((prevChats) => prevChats.map((c) => {
-          if (c.id !== chatId) return c;
-          return {
-            ...c,
-            messages: c.messages.map((m) => (
-              m.id === messageId ? { ...m, reactions: previousReactions } : m
-            )),
-          };
-        }));
-      }
-    }
-  }, [currentUser, setChats]);
+    })();
+    const entry = { session, operation };
+    queue.set(messageId, entry);
+    try { await operation; }
+    finally { if (queue.get(messageId) === entry) queue.delete(messageId); }
+  }, [currentUser, session, isCurrentSession, setChats]);
 
   const updateChatAvatar = useCallback(async (chatId, base64Avatar) => {
     if (!currentUser || !chatId) return;

@@ -436,7 +436,7 @@ export default function CreateStoryModal() {
                 ))}
               </div>
 
-              {/* Caption input pill with Telegram send button */}
+              {/* Leave ordinary Enter to the form; candidate selection must not implicitly submit it. */}
               <div className="story-caption-pill">
                 <input
                   type="text"
@@ -447,9 +447,9 @@ export default function CreateStoryModal() {
                   maxLength={150}
                   onChange={(e) => setCaption(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    // Safari may end composition before the confirming keydown (229).
+                    if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
                       e.preventDefault();
-                      handleSubmit();
                     }
                   }}
                   autoFocus

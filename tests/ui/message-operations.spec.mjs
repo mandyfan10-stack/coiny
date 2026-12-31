@@ -1129,3 +1129,160 @@ test('offline attachment: byte fallback survives a reload and unrelated storage 
  });
  expect(restored).toEqual({bytes:[0,255,1,128,64],type:'audio/webm',wrongOwner:null,failedRows:[null,null]});
 });
+
+for (const outcome of ['old account accepted', 'old account rejected', 'current account rejected', 'current account accepted']) {
+ test(`late reaction response keeps newer group reactions: ${outcome}`, async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await open(page);
+  const owner = outcome.startsWith('old') ? 'second' : 'self';
+  await page.evaluate(async owner => {
+   const ops = window.__messageOperations;
+   const { dataService } = await import('/src/services/dataLayer.js');
+   const db = await import('/src/utils/indexedDbHelper.js');
+   dataService.markMessagesAsRead = async () => false;
+   dataService.fetchUnreadChatCounts = async () => new Map();
+   const row = ops.chats.find(c => c.id === 'source').messages.find(m => m.id === 'two');
+   for (const account of ['self', 'second']) await db.saveCachedMessages('source', [row], account);
+   await db.saveCachedMessage(row, 'source', owner);
+   dataService.toggleReaction = () => new Promise((resolve, reject) => {
+    ops.finishToggle = (accepted) => accepted
+     ? resolve([{ emoji:'👍', count:2, users:['peer','self'] }])
+     : reject(new Error('Synthetic reaction rejection'));
+   });
+   ops.enableRealtime(null, false);
+  }, owner);
+  const updates = users => page.evaluate(users => window.__messageOperations.emit('messages', 'UPDATE', {
+   id:'two', chat_id:'source', reactions:[{ emoji:'👍', count:users.length, users }]
+  }), users);
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  await updates(['peer']);
+  const badge = page.locator('[data-message-id="two"] .reaction-badge');
+  await badge.click();
+  await expect(badge).toContainText('2');
+  if (owner === 'second') {
+   await page.evaluate(() => window.__messageOperations.setUser({ id:'second', name:'Борис' }));
+   // Waiting for the new session's effect, not just for the (same size) channel array.
+   await expect.poll(() => page.evaluate(() => window.__messageOperations.realtimeOwner)).toBe('second');
+  }
+  const fresh = ['peer','reader-2','reader-3'];
+  await updates(fresh);
+  await expect(badge).toContainText('3');
+  await page.evaluate(accept => window.__messageOperations.finishToggle(accept), outcome.endsWith('accepted'));
+  // An unrelated subsequent receipt is a deterministic UI barrier after the settlement.
+  await page.evaluate(() => window.__messageOperations.emit('message_reads','INSERT',{ message_id:'two', profile_id:'reader-2' }));
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(c=>c.id === 'source')
+   .messages.find(m=>m.id === 'two').reads?.includes('reader-2'))).toBe(true);
+  await expect(badge).toContainText('3');
+  const snapshot = () => page.evaluate(async owner => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   const [legacy, page] = await Promise.all([db.getCachedMessages('source', owner), db.getCachedMessagesForChat('source', owner)]);
+   return [legacy?.[0]?.reactions?.[0]?.users, page?.[0]?.reactions?.[0]?.users];
+  }, owner);
+  await expect.poll(snapshot).toEqual([fresh, fresh]);
+ });
+}
+
+test('rapid reaction clicks settle in order per message without blocking other bubbles', async ({ page }) => {
+ await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+ await open(page);
+ await page.evaluate(async () => {
+  const ops = window.__messageOperations;
+  const { dataService } = await import('/src/services/dataLayer.js');
+  dataService.markMessagesAsRead = async () => false;
+  dataService.fetchUnreadChatCounts = async () => new Map();
+  ops.reactionCalls = [];
+  dataService.toggleReaction = (id) => new Promise((resolve, reject) => {
+   ops.reactionCalls.push({ id, finish: ok => ok ? resolve([{ emoji:'👍', count:2, users:['peer','self'] }])
+    : reject(new Error('Synthetic first click rejection')) });
+  });
+  ops.enableRealtime(null, false);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ await page.evaluate(async () => {
+  for (const id of ['two','three']) await window.__messageOperations.emit('messages','UPDATE',{
+   id, chat_id:'source', reactions:[{ emoji:'👍', count:1, users:['peer'] }]
+  });
+ });
+ const badge = id => page.locator(`[data-message-id="${id}"] .reaction-badge`);
+ await badge('two').click();
+ await badge('two').click();
+ await badge('three').click();
+ const calls = () => page.evaluate(() => window.__messageOperations.reactionCalls.map(call=>call.id));
+ expect(await calls()).toEqual(['two','three']);
+ await page.evaluate(() => {
+  const { reactionCalls } = window.__messageOperations;
+  reactionCalls[1].finish(true);
+  reactionCalls[0].finish(false);
+ });
+ await expect.poll(calls).toEqual(['two','three','two']);
+ await page.evaluate(() => window.__messageOperations.reactionCalls[2].finish(true));
+ for (const id of ['two','three']) await expect(badge(id)).toContainText('2');
+});
+
+for (const outcome of ['accepted','rejected','superseded','modern superseded','repersisted','deleted']) {
+ test(`an evicted optimistic reaction settles only its own surviving cache rows: ${outcome}`, async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await open(page);
+  await page.evaluate(async () => {
+   const ops = window.__messageOperations;
+   const { dataService } = await import('/src/services/dataLayer.js');
+   const db = await import('/src/utils/indexedDbHelper.js');
+   dataService.markMessagesAsRead = async () => false;
+   dataService.fetchUnreadChatCounts = async () => new Map();
+   const row = ops.chats.find(c=>c.id === 'source').messages.find(m=>m.id === 'two');
+   await db.saveCachedMessages('source', [row], 'self'); await db.saveCachedMessage(row, 'source', 'self');
+   dataService.toggleReaction = () => new Promise((resolve, reject) => {
+    ops.finishToggle = ok => ok ? resolve([{ emoji:'👍', count:3, users:['peer','self','other'] }])
+     : reject(new Error('Synthetic rejected reaction'));
+   });
+   ops.enableRealtime(null, false);
+  });
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  await page.evaluate(() => window.__messageOperations.emit('messages','UPDATE',{
+   id:'two', chat_id:'source', reactions:[{ emoji:'👍', count:1, users:['peer'] }]
+  }));
+  const badge = page.locator('[data-message-id="two"] .reaction-badge');
+  await badge.click(); await expect(badge).toContainText('2');
+  const snapshot = () => page.evaluate(async () => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   return Promise.all([db.getCachedMessages('source','self'), db.getCachedMessagesForChat('source','self')]
+    .map(async pending => (await pending)?.[0]?.reactions?.[0]?.users || []));
+  });
+  await expect.poll(snapshot).toEqual([['peer','self'], ['peer','self']]);
+  if (outcome === 'repersisted') await page.evaluate(async () => {
+   const ops = window.__messageOperations, db = await import('/src/utils/indexedDbHelper.js');
+   const row = ops.chats.find(c=>c.id === 'source').messages.find(m=>m.id === 'two');
+   await db.saveCachedMessagesBatch('source', [row], 'self');
+   const [hydrated] = await db.getCachedMessagesForChat('source', 'self');
+   if ('localReactionToken' in hydrated) throw new Error('Modern persistence marker escaped into application row');
+   await db.saveCachedMessagesBatch('source', [hydrated], 'self');
+   const [legacy] = await db.getCachedMessages('source', 'self');
+   if ('localReactionToken' in legacy) throw new Error('Legacy persistence marker escaped into application row');
+   await db.saveCachedMessages('source', [legacy], 'self');
+  });
+  await page.evaluate(() => window.__messageOperations.evictMessage('source','two'));
+  await expect(badge).toHaveCount(0);
+  await page.evaluate(async mode => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   if (mode === 'deleted') await db.deleteCachedMessage('two','source','self');
+   if (mode === 'superseded') {
+    // The value is identical, but this time a different tab confirmed it.
+    await db.updateCachedMessageFields('two', { reactions:[{ emoji:'👍', count:2, users:['peer','self'] }] },
+     { chatId:'source', userId:'self' });
+   }
+   if (mode === 'modern superseded') {
+    const [row] = await db.getCachedMessagesForChat('source', 'self');
+    await db.saveCachedMessage({ ...row, reactions:[{ emoji:'👍', count:1, users:['reader-3'] }] }, 'source', 'self');
+   }
+   window.__messageOperations.finishToggle(mode === 'accepted');
+   await window.__messageOperations.lastReaction;
+   await window.__messageOperations.emit('message_reads','INSERT',{ message_id:'three', profile_id:'reader-2' });
+  }, outcome);
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(c=>c.id === 'source')
+   .messages.find(m=>m.id === 'three').reads?.includes('reader-2'))).toBe(true);
+  const expected = outcome === 'deleted' ? [] : ['rejected','repersisted'].includes(outcome) ? ['peer'] :
+   outcome === 'superseded' ? ['peer','self'] : ['peer','self','other'];
+  await expect.poll(snapshot).toEqual(outcome === 'modern superseded' ? [['peer'], ['reader-3']] : [expected, expected]);
+  await expect(badge).toHaveCount(0);
+ });
+}

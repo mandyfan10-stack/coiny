@@ -28,6 +28,24 @@ const MEDIA_CACHE_STORE_NAME = 'media-cache';
 const OFFLINE_QUEUE_KEY_ID = 'offline-queue-aes-gcm-v1';
 const LEGACY_QUEUE_STORAGE_KEY = 'tg-offline-queue';
 
+// Keep reaction provenance out of ChatMessage/wire fields. A history refresh
+// may legitimately persist the same in-memory optimistic array a second time.
+const reactionClaims = new WeakMap();
+export function ownsOptimisticReaction(reactions, token) {
+  return Boolean(token && reactionClaims.get(reactions)?.token === token);
+}
+function storedReactionClaim(reactions, chatId, userId) {
+  const claim = reactionClaims.get(reactions);
+  return claim && claim.chatId === String(chatId) && claim.userId === userContext(userId)
+    ? { localReactionToken: claim.token } : {};
+}
+function restoreReactionClaim(record, chatId, userId) {
+  const { localReactionToken, ...row } = record;
+  if (localReactionToken && Array.isArray(row.reactions)) reactionClaims.set(row.reactions,
+    { token: localReactionToken, chatId: String(chatId), userId: userContext(userId) });
+  return row;
+}
+
 let dbPromise = null;
 let activeDatabase = null;
 let databaseCleanup = null;
@@ -569,6 +587,7 @@ export function normalizeCachedMessage(m, chatId, userId) {
     ...(typeof m.readForViewer === 'boolean' ? { readForViewer: m.readForViewer } : {}),
     reads: Array.isArray(m.reads) ? m.reads : [],
     reactions: Array.isArray(m.reactions) ? m.reactions : [],
+    ...storedReactionClaim(m.reactions, chatId, userId),
     timestampIso: validTs.toISOString(),
     createdAt: m.createdAt || null,
     editedAt: m.editedAt || null,
@@ -588,7 +607,7 @@ export function normalizeCachedMessage(m, chatId, userId) {
 export function denormalizeCachedMessage(row) {
   if (!row) return null;
   return {
-    ...row,
+    ...restoreReactionClaim(row, row.chatId, row.userId),
     timestamp: new Date(row.timestampIso)
   };
 }
@@ -643,7 +662,7 @@ export async function saveCachedMessagesBatch(chatId, messages, userId, snapshot
     }
     // Queue both writes together: an older batch must not overwrite the legacy
     // snapshot after a newer delete has committed to the relational store.
-    tx.objectStore(MESSAGES_CACHE_STORE_NAME).put(legacySnapshot(messages), `chat-messages:${userContext(userId)}:${chatId}`);
+    tx.objectStore(MESSAGES_CACHE_STORE_NAME).put(legacySnapshot(messages, chatId, userId), `chat-messages:${userContext(userId)}:${chatId}`);
     await transactionComplete(tx);
   } catch (err) {
     console.warn('Failed to save messages batch in IndexedDB:', err);
@@ -829,8 +848,18 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
  */
 export async function updateCachedMessageFields(messageId, updates, scope) {
   if (!scope?.chatId || !scope.userId || !messageId || !updates) return;
+  if (scope.reactionToken && Array.isArray(updates.reactions)) reactionClaims.set(updates.reactions,
+    { token: scope.reactionToken, chatId: String(scope.chatId), userId: userContext(scope.userId) });
   return patchScopedMessage(scope.chatId, scope.userId, messageId, old => {
+    // Only the operation which last wrote these optimistic reactions may
+    // settle them. A peer/another tab can replace even an identical snapshot.
+    if (scope.expectedReactionToken && (old.localReactionToken !== scope.expectedReactionToken
+      || JSON.stringify(old.reactions) !== JSON.stringify(scope.expectedReactions))) return old;
     const next = { ...old, ...updates };
+    if ('reactions' in updates) {
+      if (scope.reactionToken) next.localReactionToken = scope.reactionToken;
+      else delete next.localReactionToken;
+    }
     // Only receipt-bearing updates set per-viewer flags. A reaction must
     // not reinterpret a legacy row whose read state is just a boolean.
     if (Array.isArray(updates.reads) || typeof updates.readForViewer === 'boolean') {
@@ -1223,11 +1252,12 @@ export async function clearMediaAndMessageCache() {
   }
 }
 
-function legacySnapshot(messages) {
-  return messages.slice(-100).map(message => ({
-    ...message,
-    timestamp: message.timestamp instanceof Date ? message.timestamp.toISOString() : message.timestamp
-  }));
+function legacySnapshot(messages, chatId, userId) {
+  return messages.slice(-100).map(message => {
+    const row = { ...message, timestamp: message.timestamp instanceof Date ? message.timestamp.toISOString() : message.timestamp };
+    delete row.localReactionToken;
+    return { ...row, ...storedReactionClaim(message.reactions, chatId, userId) };
+  });
 }
 
 /**
@@ -1238,7 +1268,7 @@ export async function saveCachedMessages(chatId, messages, userId) {
   if (typeof indexedDB === 'undefined') return;
   const context = `chat-messages:${userContext(userId)}:${chatId}`;
   try {
-    await putStoreValue(MESSAGES_CACHE_STORE_NAME, context, legacySnapshot(messages));
+    await putStoreValue(MESSAGES_CACHE_STORE_NAME, context, legacySnapshot(messages, chatId, userId));
   } catch (err) {
     console.warn('Failed to cache messages in IndexedDB:', err);
   }
@@ -1254,7 +1284,7 @@ export async function getCachedMessages(chatId, userId) {
     const raw = await getStoreValue(MESSAGES_CACHE_STORE_NAME, context);
     if (!Array.isArray(raw)) return null;
     return raw.map((m) => ({
-      ...m,
+      ...restoreReactionClaim(m, chatId, userId),
       timestamp: new Date(m.timestamp)
     })).sort(compareMessages);
   } catch (err) {

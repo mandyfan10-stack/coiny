@@ -95,9 +95,9 @@ function Harness() {
  const activeId = useRef(ui.activeChatId); activeId.current = ui.activeChatId;
  const [realtimeEnabled, setRealtimeEnabled] = useState(liveOutbox);
  const [, setOnline] = useState(new Set()); const [typingStatuses, setTyping] = useState({});
- control.enableRealtime = sharedKey => {
+ control.enableRealtime = (sharedKey, personal = true) => {
   keys.current.source = sharedKey; control.realtimeEnabled = true;
-  setChats(previous => previous.map(chat => chat.id === 'source' ? { ...chat, type: 'personal' } : chat));
+  if (personal) setChats(previous => previous.map(chat => chat.id === 'source' ? { ...chat, type: 'personal' } : chat));
   setRealtimeEnabled(true);
  };
  const deletions = React.useMemo(createDeletionJournal, [user.id]);
@@ -106,6 +106,7 @@ function Harness() {
   fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
   setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
+ React.useEffect(() => { control.realtimeOwner = user.id; }, [user.id]);
  const activeChat = chats.find(chat => chat.id === ui.activeChatId);
  const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, chats, setChats,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
@@ -116,8 +117,12 @@ function Harness() {
  React.useEffect(() => { localStorage.setItem('operations-messages', JSON.stringify(chats)); }, [chats]);
  control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = liveOutbox ? outbox.offlineQueue : queue;
  if (liveOutbox) control.sendAttachment = blob => actions.sendMessage('Подпись', null, null, blob, 'image');
+ control.evictMessage = (chatId, id) => setChats(previous => previous.map(chat => chat.id !== chatId ? chat : {
+  ...chat, messages: chat.messages.filter(row => row.id !== id)
+ }));
  control.removeSaved = () => setChats(previous => previous.filter(chat => chat.id !== 'saved'));
  const value = { ...ui, ...actions, ...drafts, currentUser: user, chats, setChats, activeChat,
+  toggleReaction: (...args) => { control.lastReaction = actions.toggleReaction(...args); return control.lastReaction; },
   openSavedMessages: async (...args) => {
    if (control.holdSaved) await new Promise(resolve => { control.releaseSaved = resolve; });
    return actions.openSavedMessages(...args);
