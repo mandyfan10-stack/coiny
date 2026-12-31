@@ -417,7 +417,10 @@ export function useChatActions({
         }
 
         if (!isCurrentSession()) return false;
-        const sent = await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, { forwardedFrom: forwardedFromToSend });
+        const sent = await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, {
+          forwardedFrom: forwardedFromToSend,
+          ...(customMessageId && options.recoverRecordingReceipt === true ? { recoverRecordingReceipt: true } : {})
+        });
         if (!isCurrentSession()) return false;
         if (dataService.isLive() && !sent?.id) throw new Error('Сервер не подтвердил отправку сообщения.');
         // An INSERT response can be the only receipt if Realtime is delayed or

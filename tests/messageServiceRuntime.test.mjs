@@ -13,7 +13,7 @@ function createClient({
   const createQuery = (table) => {
     const steps = [];
     const query = {};
-    for (const method of ['select', 'eq', 'order', 'limit', 'lt', 'or', 'in', 'insert', 'delete', 'single']) {
+    for (const method of ['select', 'eq', 'order', 'limit', 'lt', 'or', 'in', 'insert', 'delete', 'single', 'maybeSingle']) {
       query[method] = (...args) => {
         const step = { method, args };
         steps.push(step);
@@ -409,4 +409,29 @@ test('viewer-specific unread refresh and read-through use authenticated RPCs and
     { method: 'rpc', name: 'get_my_unread_chat_counts', args: { p_chat_ids: ['group'] } },
     { method: 'rpc', name: 'mark_chat_as_read_through', args: { p_chat_id: 'group', p_last_message_id: 'displayed-id' } }
   ]);
+});
+
+test('only explicit recording retries confirm the same sender/chat/id receipt on a duplicate row', async () => {
+  const receipt = { id:'same', chat_id:'chat', sender_id:'me', created_at:'2026-10-18T10:00:00.123456Z' };
+  const duplicate = { code:'23505' };
+  for (const [retry, sendError, row, lookupError, expected] of [
+    [true, duplicate, receipt, null, true],
+    [false, duplicate, receipt, null, false],
+    [true, {code:'42501'}, receipt, null, false],
+    [true, duplicate, {...receipt, chat_id:'other'}, null, false],
+    [true, duplicate, {...receipt, sender_id:'other'}, null, false],
+    [true, duplicate, {...receipt, id:'other'}, null, false],
+    [true, duplicate, null, null, false],
+    [true, duplicate, null, {code:'42501'}, false],
+  ]) {
+    const {client, calls} = createClient({resultFor: (_table, steps) => steps.some(step => step.method === 'insert')
+      ? {data:null, error:sendError} : {data:row, error:lookupError}});
+    const sending = createV1MessageCompatibilityAdapter({client, configured:true})
+      .sendMessage('chat', 'me', 'voice', null, 'storage://fixture', 'same', {recoverRecordingReceipt:retry});
+    if (expected) assert.equal(await sending, receipt);
+    else await assert.rejects(sending, err => err === (lookupError || sendError));
+    assert.equal(calls.some(step => step.method === 'maybeSingle'), retry && sendError === duplicate);
+    if (retry && sendError === duplicate) assert.deepEqual(calls.filter(step => step.method === 'eq').map(step => step.args),
+      [['id','same'], ['chat_id','chat'], ['sender_id','me']]);
+  }
 });

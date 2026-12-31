@@ -148,7 +148,9 @@ jobs:
   mock-ui-e2e:
     name: Mock UI E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Browser OS packages can take ~39 min on a slow mirror. Keep the matrix
+    # capped separately below; allow its full budget plus setup and final smoke.
+    timeout-minutes: 80
     env:
       VITE_ALLOW_MOCK: 'true'
       VITE_SUPABASE_URL: 'your-supabase-project-url'

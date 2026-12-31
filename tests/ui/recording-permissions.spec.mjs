@@ -235,3 +235,157 @@ test('a change of capture tracks cannot silently send an interrupted hands-free 
   await expect(page.locator('.message-row')).toHaveCount(8);
   await expect(page.getByRole('link',{name:'Скачать запись'})).toHaveCount(0);
 });
+
+test('a rejected normal send preserves the finished recording and retries the same message without another upload', async ({page, browserName}) => {
+  test.slow();
+  const uploads = [];
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => {
+    const req = route.request();
+    if (req.method() === 'POST' && req.url().includes('/storage/v1/object/chat-attachments/')) {
+      uploads.push(req.url());
+      return route.fulfill({ json: { Key: 'fixture-recording' } });
+    }
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    const Native = window.MediaRecorder;
+    if (!Native) return;
+    window.MediaRecorder = class extends Native {
+      constructor(...args) {
+        super(...args);
+        window.__capturedRecordingChunks = [];
+        this.addEventListener('dataavailable', event => {
+          if (event.data.size) window.__capturedRecordingChunks.push(event.data);
+        });
+      }
+    };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination(), tone = ctx.createOscillator();
+        tone.connect(dest); tone.start(); await ctx.resume();
+        return dest.stream;
+      },
+    } });
+  });
+  await page.goto('/tests/ui/interface-fixture.html?surface=recording-retry');
+  const nativeRecorder = await page.evaluate(() => typeof MediaRecorder === 'function');
+  test.skip(!nativeRecorder && browserName === 'webkit' && process.platform === 'linux', 'No native recorder in this Linux WebKit build.');
+  expect(nativeRecorder).toBe(true);
+  await page.getByRole('button', {name:'Голосовое сообщение',exact:true}).press('Enter');
+  const panel = page.locator('.recording-panel.locked');
+  await expect(panel).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__capturedRecordingChunks.length)).toBeGreaterThan(0);
+  await panel.getByRole('button',{name:'Отправить',exact:true}).click();
+  const sends = () => page.evaluate(() => window.__interfaceTest.requests.filter(req => req.kind === 'recording-send'));
+  await expect.poll(sends).toHaveLength(1);
+  expect(uploads).toHaveLength(1);
+  await expect(page.locator('.message-row')).toHaveCount(6);
+  const download = page.getByRole('link',{name:'Скачать запись'});
+  await expect(download).toBeVisible();
+  expect(await download.evaluate(async link => {
+    const saved = new Uint8Array(await (await fetch(link.href)).arrayBuffer());
+    const captured = new Uint8Array(await new Blob(window.__capturedRecordingChunks).arrayBuffer());
+    return saved.length > 0 && saved.length === captured.length && saved.every((value, i) => value === captured[i]);
+  })).toBe(true);
+  await expect(page.locator('.recording-saved-take [role=status]')).toContainText('Не удалось отправить');
+  await page.getByRole('button',{name:'Отправить запись',exact:true}).click();
+  await expect(page.locator('.message-row')).toHaveCount(7);
+  await expect(download).toHaveCount(0);
+  const attempts = await sends();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(uploads).toHaveLength(1);
+});
+
+for (const missingAck of ['upload', 'message']) {
+  test('an explicitly retried recording reconciles a lost ' + missingAck + ' acknowledgement after durable queue failure', async ({page}) => {
+    test.slow();
+    const uploads = [], inserts = [], lookups = [];
+    await page.routeWebSocket(/.*/, () => {});
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => {
+      const req = route.request(), url = new URL(req.url());
+      if (url.pathname.startsWith('/storage/v1/object/chat-attachments/') && req.method() === 'POST') {
+        uploads.push(url.pathname);
+        if (missingAck === 'upload') {
+          if (uploads.length === 1) return route.abort('failed');
+          return route.fulfill({status:409, json:{code: uploads.length === 2 ? 'ResourceLocked' : 'ResourceAlreadyExists', statusCode:'409'}});
+        }
+        return route.fulfill({json:{Key:'fixture-recording'}});
+      }
+      if (url.pathname === '/rest/v1/messages' && req.method() === 'POST') {
+        const row = req.postDataJSON();
+        inserts.push(row);
+        if (missingAck === 'message') return inserts.length === 1 ? route.abort('failed')
+          : route.fulfill({status:409, json:{code:'23505',message:'Duplicate primary key'}});
+        return route.fulfill({json:{ ...row, created_at:new Date().toISOString() }});
+      }
+      if (url.pathname === '/rest/v1/messages' && req.method() === 'GET') {
+        lookups.push(Object.fromEntries(url.searchParams));
+        return route.fulfill({json:[{...inserts[0], created_at:new Date().toISOString()}]});
+      }
+      return route.abort();
+    });
+    // This case exercises network acknowledgement/IDB fallback and uses exactly
+    // one synthetic encoder packet (native capturing is tested separately).
+    await page.addInitScript(() => {
+      const append = FormData.prototype.append;
+      window.__uploadPackets = [];
+      FormData.prototype.append = function(name, value, ...rest) {
+        if (name === '' && value instanceof Blob) window.__uploadPackets.push(value);
+        return append.call(this, name, value, ...rest);
+      };
+      window.MediaRecorder = class {
+        state = 'inactive'; mimeType = 'audio/webm';
+        static isTypeSupported() { return true; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          this.ondataavailable?.({data:new Blob(['fixture-recording'], {type:this.mimeType})});
+          this.onstop?.();
+        }
+      };
+      Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>({getTracks:()=>[{stop(){}}]})}});
+    });
+    await page.goto('/tests/ui/interface-fixture.html?surface=recording-transport');
+    await page.waitForFunction(() => !!window.__interfaceTest);
+    if (missingAck === 'upload') await page.evaluate(async () => {
+      // Use the real personal-chat attachment path with an ephemeral fixture key.
+      window.__fixtureRecordingKeys = {design:await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])};
+      window.__interfaceTest.setChats(chats => chats.map(chat => chat.id !== 'design' ? chat : {
+        ...chat, type:'personal', members:chat.members.slice(0,2).map(member => ({...member,hasE2ee:true})),
+      }));
+    });
+    await page.getByRole('button',{name:'Голосовое сообщение',exact:true}).press('Enter');
+    await page.locator('.recording-panel').getByRole('button',{name:'Отправить',exact:true}).click();
+    const saved = page.getByRole('link',{name:'Скачать запись'});
+    await expect(saved).toBeVisible({timeout:15000});
+    await expect(page.locator('.message-row')).toHaveCount(6);
+    const retry = page.getByRole('button',{name:'Отправить запись',exact:true});
+    await retry.click();
+    if (missingAck === 'upload') {
+      await expect.poll(() => uploads.length).toBe(2);
+      await expect(retry).toBeEnabled();
+      // An unrelated 409 is not a storage receipt, even on a retry.
+      expect(inserts).toHaveLength(0);
+      await expect(saved).toBeVisible({timeout:15000});
+      await retry.click();
+    }
+    await expect(page.locator('.message-row')).toHaveCount(7);
+    await expect(saved).toHaveCount(0,{timeout:15000});
+    expect(new Set(uploads).size).toBe(1);
+    if (missingAck === 'upload') {
+      const packets = await page.evaluate(async () => Promise.all(window.__uploadPackets.map(async blob => [...new Uint8Array(await blob.arrayBuffer())])));
+      expect(packets).toHaveLength(uploads.length);
+      expect(packets[0].length).toBeGreaterThan('fixture-recording'.length);
+      for (const packet of packets.slice(1)) expect(packet).toEqual(packets[0]);
+    }
+    expect(new Set(inserts.map(row => row.id)).size).toBe(1);
+    expect(uploads).toHaveLength(missingAck === 'upload' ? 3 : 1);
+    expect(inserts).toHaveLength(missingAck === 'message' ? 2 : 1);
+    if (missingAck === 'message') {
+      expect(lookups).toHaveLength(1);
+      expect(lookups[0]).toMatchObject({id:'eq.' + inserts[0].id, chat_id:'eq.design', sender_id:'eq.preview-self'});
+    }
+  });
+}

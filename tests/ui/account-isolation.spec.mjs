@@ -10,6 +10,9 @@ const state = page => page.evaluate(() => ({
 }));
 const requests = page => page.evaluate(() => window.__accountIsolation.requests.map(({ kind, owner, chatId, limit, done }) => ({ kind, owner, chatId, limit, done })));
 async function login(page, id) {
+  // Rendering the signed-out placeholder (including after a reload) can precede
+  // AuthProvider installing its mock session subscription.
+  await page.waitForFunction(() => typeof window.__accountIsolation?.authEvent === 'function');
   await page.evaluate(id => window.__accountIsolation.login(id, 'fixture-password'), id);
   await expect(page.getByTestId('owner')).toHaveText(id);
   await expect.poll(() => requests(page).then(rows => rows.some(row => row.kind === 'chats' && row.owner === id && !row.done))).toBe(true);
@@ -521,4 +524,113 @@ test('older prewarm cannot replace a live arrival following confirmed deletion',
   // row must survive and the stale cache must not be written.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect((await state(page)).chats[0].messages.map(m => m.id)).toEqual(['fresh']);
+});
+
+for (const source of ['cache', 'network']) {
+  test(`background ${source} history keeps the newest preview edit and combines viewer receipts`, async ({ page }) => {
+    const owner = 'viewer';
+    const old = { ...message('latest', 'before edit'), editedAt: '2026-10-18T10:01:00.123400Z',
+      read: true, reads: ['peer-A'], reactions: [] };
+    const revision = '2026-10-18T10:01:00.123499Z';
+    const latest = { ...old, text: 'after edit', editedAt: revision, reads: [owner] };
+    const earlier = { ...message('earlier'), timestamp: '2026-10-17T10:00:00Z' };
+    const other = { ...message('other'), timestamp: '2026-10-17T09:00:00Z', read: true, reads: ['peer-B'] };
+    const history = [other, earlier, old];
+    if (source === 'cache') await page.evaluate(async ({ owner, history }) => {
+      const storage = await import('/src/utils/indexedDbHelper.js');
+      await storage.saveCachedMessages('group', history, owner);
+    }, { owner, history });
+    await login(page, owner);
+    await complete(page, 0, [chat('group', [source === 'cache' ? latest : { ...old, reads: [] }])]);
+    if (source === 'network') {
+      const pending = () => requests(page).then(rows => rows.findIndex(r => r.kind === 'messages' && r.limit === 50 && !r.done));
+      await expect.poll(pending).toBeGreaterThan(0);
+      await page.evaluate(async ({ owner, revision }) => {
+        const fixture = window.__accountIsolation;
+        await fixture.emitMessageUpdate({ id: 'latest', chat_id: 'group', text: 'after edit', edited_at: revision,
+          read: false, reactions: [] });
+        fixture.emitRead({ message_id: 'latest', profile_id: owner });
+      }, { owner, revision });
+      await expect.poll(() => state(page).then(s => s.chats[0]?.messages[0]?.text)).toBe('after edit');
+      await complete(page, await pending(), history);
+    }
+    const current = () => state(page).then(s => s.chats[0]?.messages || []);
+    await expect.poll(() => current().then(rows => rows.map(m => m.id))).toEqual(['other', 'earlier', 'latest']);
+    const check = (rows) => {
+      const row = rows?.find(m => m.id === 'latest');
+      return row && { text: row.text, editedAt: row.editedAt, read: row.read, readForViewer: row.readForViewer,
+        reads: [...(row.reads || [])].sort() };
+    };
+    const expected = { text: 'after edit', editedAt: revision, read: true, readForViewer: true, reads: ['peer-A', owner] };
+    expect(check(await current())).toEqual(expected);
+    if (source === 'network') {
+      // Never infer that our viewer read a row solely from somebody else's receipt.
+      expect((await current())[0].readForViewer).toBe(false);
+      await expect.poll(() => page.evaluate(async owner => {
+        const storage = await import('/src/utils/indexedDbHelper.js');
+        return storage.getCachedMessages('group', owner);
+      }, owner).then(check)).toEqual(expected);
+    }
+  });
+}
+
+test('background network history accepts a later server revision and does not lose a pending preview', async ({ page }) => {
+  const owner = 'viewer';
+  const base = { ...message('latest', 'before edit'), editedAt: '2026-10-18T10:01:00.123400Z' };
+  const draft = { ...message('queued'), senderId: owner, isPending: true, isOptimistic: true };
+  await login(page, owner);
+  await complete(page, 0, [chat('group', [base]), chat('pending'), chat('sent')]);
+  const pending = chatId => requests(page).then(rows => rows.findIndex(r => r.kind === 'messages' && r.chatId === chatId && r.limit === 50 && !r.done));
+  await expect.poll(() => pending('group')).toBeGreaterThan(0);
+  // A local optimistic insert appears before the sequential prewarm reaches
+  // the second chat. A server page without that ID cannot discard the draft.
+  await page.evaluate(draft => window.__accountIsolation.chat.setChats(previous =>
+    previous.map(c => c.id === 'pending' ? { ...c, messages: [draft] }
+      : c.id === 'sent' ? { ...c, messages: [{ ...draft, id: 'acked' }] } : c)), draft);
+  await complete(page, await pending('group'), [message('earlier'), { ...base, text: 'server edit', editedAt: '2026-10-18T10:01:00.123499Z' }]);
+  await expect.poll(() => state(page).then(s => s.chats.find(c => c.id === 'group')?.messages[1]?.text)).toBe('server edit');
+  await expect.poll(() => pending('pending')).toBeGreaterThan(0);
+  await complete(page, await pending('pending'), [message('older')]);
+  await expect.poll(() => pending('sent')).toBeGreaterThan(0);
+  await complete(page, await pending('sent'), [{ ...message('acked', 'confirmed'), senderId: owner }]);
+  await expect.poll(() => state(page).then(s => s.chats.find(c => c.id === 'sent')?.messages[0]?.text)).toBe('confirmed');
+  const chats = (await state(page)).chats;
+  expect(chats.find(c => c.id === 'pending')?.messages.map(m => [m.id, m.isPending])).toEqual([['queued', true]]);
+  expect(chats.find(c => c.id === 'sent')?.messages[0]?.isOptimistic).toBeFalsy();
+});
+
+test('a late sidebar refresh does not write pre-edit or pre-read state back on cold reopen', async ({ page }) => {
+  const owner = 'viewer';
+  const media = '/files/immutable-attachment.png';
+  const base = { ...message('latest', 'old wording'), media, read: false, reads: [], reactions: [] };
+  const expected = { text: 'edited wording', read: true, readForViewer: true, reads: [owner] };
+  await login(page, owner);
+  await complete(page, 0, [chat('group', [base])]);
+  await expect.poll(() => state(page).then(s => s.chats[0]?.messages[0]?.text)).toBe('old wording');
+  await page.evaluate(() => { void window.__accountIsolation.chat.fetchChats({ prewarm: false }); });
+  const held = (await requests(page)).findIndex(r => r.kind === 'chats' && !r.done);
+  await page.evaluate(async () => {
+    const ctl = window.__accountIsolation;
+    await ctl.emitMessageUpdate({ id: 'latest', chat_id: 'group', text: 'edited wording',
+      media: '/files/immutable-attachment.png', edited_at: '2026-10-18T10:01:00Z', reactions: [] });
+    ctl.emitRead({ message_id: 'latest', profile_id: 'viewer' });
+    // These are view-local fields; the accepted response already has the durable attachment.
+    const preview = URL.createObjectURL(new Blob(['preview']));
+    ctl.chat.setChats(previous => previous.map(c => ({ ...c, messages: c.messages.map(m => ({
+      ...m, media: preview, fixtureTransient: true
+    })) })));
+  });
+  const visible = () => state(page).then(s => s.chats[0]?.messages[0]);
+  await expect.poll(visible).toMatchObject(expected);
+  await complete(page, held, [{ ...chat('group', [base]), name: 'refreshed' }]);
+  // Use the new list title as a persistence barrier, not a sleep.
+  await expect.poll(() => page.evaluate(async owner => {
+    const storage = await import('/src/utils/indexedDbHelper.js');
+    return (await storage.getCachedChatList(owner))?.find(c => c.id === 'group')?.name;
+  }, owner)).toBe('refreshed');
+  expect(await visible()).toMatchObject(expected);
+  await page.reload();
+  await login(page, owner);
+  await expect.poll(visible).toMatchObject({ ...expected, media });
+  expect(await visible()).not.toHaveProperty('fixtureTransient');
 });

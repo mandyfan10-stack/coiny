@@ -92,7 +92,10 @@ function Harness() {
   const activeChat = chats.find(item => item.id === ui.activeChatId);
   const updateMessages = (chatId, update) => setChats(previous => previous.map(item => item.id === chatId ? { ...item, messages: update(item.messages) } : item));
   const updateProfile = async patch => { setCurrentUser(previous => ({ ...previous, ...patch })); return { ...currentUser, ...patch }; };
-  const actions = useChatActions({ currentUser, chats, setChats, activeChatId: ui.activeChatId, setActiveChatId });
+  const recordingKeys = surface === 'recording-transport' ? window.__fixtureRecordingKeys || {} : {};
+  const actions = useChatActions({ currentUser, chats, setChats, activeChatId: ui.activeChatId, setActiveChatId,
+    ...(surface === 'recording-transport' ? { sharedKeysCacheRef: {current: recordingKeys},
+      enqueueOfflineMessage: async () => { throw new Error('fixture: durable storage full'); } } : {}) });
   const value = {
     ...ui, chats, setChats, activeChat, currentUser, renderAvatar, isOnline: true, onlineUsers: new Set([anna.id]),
     getChatStatus: item => item.type === 'group' ? '3 участника' : 'был(а) недавно',
@@ -108,6 +111,13 @@ function Harness() {
     addStory: async fields => { requests.push({ kind: 'story', fields }); },
     openSavedMessages: () => ui.setActiveChatId('saved'),
     sendMessage: (text, replyTo, media) => updateMessages(activeChat.id, previous => [...previous, message('sent-' + previous.length, text, self, 23, { replyTo, media })]),
+    ...(surface === 'recording-transport' ? { sendMessage: actions.sendMessage } : {}),
+    ...(surface === 'recording-retry' ? { sendMessage: (text, replyTo, media, _blob, _type, id) => {
+      requests.push({ kind: 'recording-send', id, media });
+      if (requests.filter(request => request.kind === 'recording-send').length === 1) return false;
+      updateMessages(activeChat.id, previous => [...previous, message(id, text, self, 23, { replyTo, media })]);
+      return id;
+    } } : {}),
     deleteMessage: (chatId, id) => updateMessages(chatId, previous => previous.filter(item => item.id !== id)),
     toggleReaction: (chatId, id, emoji) => updateMessages(chatId, previous => previous.map(item => item.id === id ? { ...item, reactions: toggleUserReaction(item.reactions, emoji, self.id) } : item)),
     retrySendMessage: noop, deleteFailedMessage: noop
@@ -126,7 +136,7 @@ function Harness() {
     signInWithIdentifier: (identifier, password) => action('login', { identifier, password }),
     signUpWithUsername: (username, password, name) => action('register', { username, password, name }),
     resetPasswordForEmail: identifier => action('recovery', { identifier }) }}>
-    <E2EEContext.Provider value={{ sharedKeysCache: {}, setSharedKeysCache: noop, e2eePrivateKey: privateKey, isE2EESetupRequired: setupRequired,
+    <E2EEContext.Provider value={{ sharedKeysCache: recordingKeys, setSharedKeysCache: noop, e2eePrivateKey: privateKey, isE2EESetupRequired: setupRequired,
       setupE2EE: async password => { await action('setup', { password }); setSetupRequired(false); return { success: true }; },
       unlockE2EE: async password => { await action('unlock', { password }); setPrivateKey({}); return { success: true }; }, resetE2EE: noop }}>
       <ChatContext.Provider value={value}>

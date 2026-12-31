@@ -263,6 +263,40 @@ test('simultaneous explicit ICE restart resolves glare and keeps both audio dire
   await advancing(page, await snapshot(page));
 });
 
+test('a healed call does not restart healthy media after losing the first restart request', async ({ page }) => {
+  test.setTimeout(45_000); // Includes two real media startups on slower mobile emulators.
+  await open(page);
+  await start(page);
+  await connected(page);
+  const before = await snapshot(page);
+  const requests = await page.evaluate(async () => {
+    const control = window.__callTransportTest;
+    const index = control.pcs.findIndex(pc => pc.fixtureOwner === 'A'); // A is the polite peer.
+    if (index < 0) throw new Error('Missing established caller transport');
+    const count = () => control.events.filter(event => event.type === 'restart-request').length;
+    const initial = count();
+    control.drops['restart-request'] = 1;
+    control.fail(index);
+    // Restore the reported transport as soon as the first request is lost.
+    // The local host-only ICE path is real and remains available throughout.
+    const limit = performance.now() + 3_000;
+    while (control.drops['restart-request'] && performance.now() < limit) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const pc = control.pcs[index];
+    pc.fixtureFailure = false;
+    pc.dispatchEvent(new Event('connectionstatechange'));
+    return initial;
+  });
+  await connected(page);
+  // Observe beyond the request's one-second retry, independent of how fast RTP advances.
+  await page.waitForTimeout(1_200);
+  expect(await page.evaluate(() => window.__callTransportTest.events.filter(event => event.type === 'restart-request').length)).toBe(requests + 1);
+  const after = await snapshot(page);
+  expect(after.peers.map(peer => peer.restarts)).toEqual(before.peers.map(peer => peer.restarts));
+  await advancing(page, after);
+});
+
 test('lost and reordered trickle candidates recover through bounded SDP retransmission', async ({ page }) => {
   await open(page);
   await page.evaluate(() => {

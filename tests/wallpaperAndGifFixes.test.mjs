@@ -149,9 +149,12 @@ test('custom wallpaper is correctly applied and prioritized over themes', () => 
 });
 
 test('SettingsModal initializes drafts once per opening and clears uploaded file input', () => {
-  assert.match(settingsModalCode, /if \(!currentUser \|\| initializedRef\.current\) return/);
-  assert.match(settingsModalCode, /initializedRef\.current = true/);
-  assert.match(settingsModalCode, /setName\(saved\.name\)/);
+  // Clearing local overrides at open keeps pristine fields live, rather than
+  // snapshotting them; the browser sync tests cover concurrent updates/retry.
+  assert.match(settingsModalCode, /if \(!currentUser \|\| initializedRef\.current\) return;\s*initializedRef\.current = true;\s*setNameDraft\(null\);\s*setBioDraft\(null\);/);
+  assert.match(settingsModalCode, /const name = nameDraft \?\? savedName;/);
+  assert.match(settingsModalCode, /const bio = bioDraft \?\? savedBio;/);
+  assert.match(settingsModalCode, /setSavedEmail\(currentUser\.email \|\| ''\);\s*setEmail\(currentUser\.email \|\| ''\);/);
   assert.match(settingsModalCode, /finally \{ finishRequest\(field\); input\.value = '';/);
 });
 

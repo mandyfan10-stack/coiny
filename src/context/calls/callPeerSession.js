@@ -155,7 +155,7 @@ export function createCallPeerSession({
     needsAudioRepair = false;
   };
 
-  const offer = async (iceRestart) => {
+  const offer = async (iceRestart, cancelOnConnected = false) => {
     if (pending || pc.signalingState === 'have-local-offer') {
       if (!iceRestart) deferredNegotiation = true;
       if (pending) { repeat(pending.signal); armRetry(pending); }
@@ -164,11 +164,11 @@ export function createCallPeerSession({
     if (pc.signalingState !== 'stable') { deferredNegotiation = true; return; }
     if (iceRestart) {
       const configuration = await prepareRestart();
-      if (!active()) return;
+      if (!active() || (cancelOnConnected && healthy())) return;
       if (configuration) pc.setConfiguration(configuration);
     }
     const description = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-    if (!active()) return;
+    if (!active() || (cancelOnConnected && healthy())) return;
     const id = `${prefix}:${++sequence}`;
     rememberLocal(description, id);
     await pc.setLocalDescription(description);
@@ -196,30 +196,36 @@ export function createCallPeerSession({
   };
   const requestRestart = () => {
     if (restartRequest) return;
-    restartRequest = { type: 'restart-request', requestId: `${prefix}:restart:${++sequence}` };
+    restartRequest = {
+      signal: { type: 'restart-request', requestId: `${prefix}:restart:${++sequence}` },
+      // An explicit retry on a healthy transport must still reach the offerer.
+      cancelOnConnected: !healthy() && !needsAudioRepair
+    };
     let attempt = 0;
     const retry = () => {
       if (!active() || !restartRequest) return;
-      transmit(restartRequest);
+      if (restartRequest.cancelOnConnected && healthy()) { clearRequest(); return; }
+      transmit(restartRequest.signal);
       if (attempt < 3) requestTimer = schedule(retry, [1_000, 2_000, 4_000][attempt++]);
       else {
         // Older clients do not understand restart-request. Fall back once,
         // after allowing the elected offerer time to refresh TURN and answer.
+        const { cancelOnConnected } = restartRequest;
         clearRequest();
-        void recover({ force: true, delegated: true });
+        void recover({ force: true, delegated: true, cancelOnConnected });
       }
     };
     retry();
   };
-  const recover = ({ force = false, delegated = false } = {}) => {
-    if (!active() || recoveryQueued || (!force && healthy())) return Promise.resolve();
+  const recover = ({ force = false, delegated = false, cancelOnConnected = !force } = {}) => {
+    if (!active() || recoveryQueued || (cancelOnConnected && healthy())) return Promise.resolve();
     if (force) recoveryAttempts = 0;
     if (recoveryAttempts >= 4) { state('failed'); return Promise.resolve(); }
     recoveryQueued = true;
     clearRecovery();
     return enqueue(async () => {
       try {
-        if (!force && healthy()) return;
+        if (cancelOnConnected && healthy()) return;
         recoveryAttempts += 1;
         if (!healthy()) state('connecting');
         if (pending && pending.attempt >= retryDelays.length) {
@@ -231,7 +237,8 @@ export function createCallPeerSession({
         // A single elected peer initiates ICE restarts. Concurrent restart
         // rollback can leave Chromium's live audio sender sending no RTP.
         if (polite && !delegated && !pending) { requestRestart(); return; }
-        await offer(true);
+        // After a native rollback we still owe the audio sender a rebind on answer.
+        await offer(true, cancelOnConnected && !needsAudioRepair);
       } catch (error) {
         if (!active()) return;
         report(error);
@@ -251,6 +258,7 @@ export function createCallPeerSession({
       recoveryAttempts = 0;
       clearRecovery();
       clearCandidateRetry();
+      if (restartRequest?.cancelOnConnected) clearRequest();
       state('connected');
       // Keep retrying unanswered SDP even when the previous ICE path is healthy.
       return;

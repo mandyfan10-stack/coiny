@@ -59,10 +59,16 @@ export default function SettingsModal() {
   const [pending, setPending] = useState({});
   const [saveErrors, setSaveErrors] = useState({});
   const [discardPrompt, setDiscardPrompt] = useState(false);
-  const [name, setName] = useState('');
-  const [bio, setBio] = useState('');
+  // Only edits belong to this dialog. An untouched field follows the latest
+  // profile and must never be written back by an unrelated field's save.
+  const [nameDraft, setNameDraft] = useState(null);
+  const [bioDraft, setBioDraft] = useState(null);
+  const savedName = currentUser?.name ?? '';
+  const savedBio = currentUser?.bio ?? '';
+  const name = nameDraft ?? savedName;
+  const bio = bioDraft ?? savedBio;
   const [email, setEmail] = useState('');
-  const [baseline, setBaseline] = useState({ name: '', bio: '', email: '' });
+  const [savedEmail, setSavedEmail] = useState('');
   const [profileStatus, setProfileStatus] = useState(emptyStatus);
   const [emailStatus, setEmailStatus] = useState(emptyStatus);
   const [passwordStatus, setPasswordStatus] = useState(emptyStatus);
@@ -76,8 +82,8 @@ export default function SettingsModal() {
   const avatarInputRef = useRef(null);
   const bannerInputRef = useRef(null);
   const wallpaperInputRef = useRef(null);
-  const profileDirty = name !== baseline.name || bio !== baseline.bio;
-  const emailDirty = email.trim().toLowerCase() !== baseline.email.trim().toLowerCase();
+  const profileDirty = name !== savedName || bio !== savedBio;
+  const emailDirty = email.trim().toLowerCase() !== savedEmail.trim().toLowerCase();
   const hasDirtyForms = profileDirty || emailDirty || Boolean(newPassword || confirmPassword);
 
   useEffect(() => {
@@ -111,11 +117,10 @@ export default function SettingsModal() {
     if (!isSettingsOpen) { initializedRef.current = false; return; }
     if (!currentUser || initializedRef.current) return;
     initializedRef.current = true;
-    const saved = { name: currentUser.name || '', bio: currentUser.bio || '', email: currentUser.email || '' };
-    setBaseline(saved);
-    setName(saved.name);
-    setBio(saved.bio);
-    setEmail(saved.email);
+    setNameDraft(null);
+    setBioDraft(null);
+    setSavedEmail(currentUser.email || '');
+    setEmail(currentUser.email || '');
     setNotif(currentUser.notificationsEnabled !== false);
     setNewPassword('');
     setConfirmPassword('');
@@ -276,15 +281,26 @@ export default function SettingsModal() {
       return false;
     } finally { finishRequest(key); }
   };
+  const setName = value => {
+    setNameDraft(value === savedName ? null : value);
+    setProfileStatus(emptyStatus);
+  };
+  const setBio = value => {
+    setBioDraft(value === savedBio ? null : value);
+    setProfileStatus(emptyStatus);
+  };
   const handleProfileSave = async (event) => {
     event.preventDefault();
-    if (!startRequest('profile')) return;
-    const fields = { name, bio };
+    if (!profileDirty || !startRequest('profile')) return;
+    const fields = {};
+    if (name !== savedName) fields.name = name;
+    if (bio !== savedBio) fields.bio = bio;
     setProfileStatus(emptyStatus);
     try {
       const result = await updateProfile(fields);
       if (result?.error) throw result.error;
-      setBaseline(previous => ({ ...previous, ...fields }));
+      setNameDraft(null);
+      setBioDraft(null);
       setProfileStatus({ text: 'Профиль сохранён.', type: 'success' });
     } catch (error) { setProfileStatus(errorStatus(error)); }
     finally { finishRequest('profile'); }
@@ -298,7 +314,7 @@ export default function SettingsModal() {
       const result = await updateEmail(nextEmail);
       if (result?.cancelled) return;
       if (result?.error) throw result.error;
-      setBaseline(previous => ({ ...previous, email: nextEmail }));
+      setSavedEmail(nextEmail);
       setEmailStatus({ text: 'Письмо для подтверждения нового email отправлено.', type: 'success' });
     } catch (error) { setEmailStatus(errorStatus(error)); }
     finally { finishRequest('email'); }

@@ -254,19 +254,27 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
           return;
         }
 
-        // A device/encoder can stop itself. Final bytes are not consent to send.
-        if (interrupted || stoppedNearLimit || blob.size > MAX_RECORDING_BYTES) {
-          const take = { blob, mode, deliver, isCurrent, interrupted, busy: false };
+        const retainTake = reason => {
+          if (!isCurrent()) return;
+          const take = { blob, mode, deliver, isCurrent, reason, busy: false };
           savedTakeRef.current = take;
           setSavedTake(take);
+        };
+
+        // A device/encoder can stop itself. Final bytes are not consent to send.
+        if (interrupted || stoppedNearLimit || blob.size > MAX_RECORDING_BYTES) {
+          retainTake(interrupted ? 'interrupted' : 'size');
           return;
         }
 
         try {
-          await deliver(blob, mode, isCurrent);
+          if (await deliver(blob, mode, isCurrent) === true) return;
         } catch (error) {
           if (isCurrent()) console.error('Failed to deliver recording:', error);
         }
+        // Capture has ended: unless delivery (or durable queueing) succeeded,
+        // this Blob is the user's only copy. Never attach it to a newer visit.
+        retainTake('send-failed');
       };
 
       mediaRecorderRef.current = recorder;

@@ -1,4 +1,4 @@
-import { hasNewerMessageRevision, preserveMessageRevisions } from '../../utils/messageContent.ts';
+import { hasNewerMessageRevision, preferMessageBody, preserveMessageRevisions } from '../../utils/messageContent.ts';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { dataService } from '../../services/dataLayer';
 import {
@@ -112,8 +112,8 @@ export function useChatLoader({
     return () => { requests.clear(); };
   }, [session]);
 
-  // Persist the committed preview reactions, not the raw response or the full
-  // decrypted history. Batched toggles must reach disk in the same order as UI.
+  // Only persist IDs from the accepted preview, but reflect the edits and
+  // receipts actually committed while the list response was in flight.
   useEffect(() => {
     if (!pendingWrites.length) return;
     const visible = new Map(chatsRef.current.map(chat => [chat.id, chat]));
@@ -123,8 +123,16 @@ export function useChatLoader({
         const updatedChats = write.previews.map(chat => {
           const committed = visible.get(chat.id);
           const current = new Map((committed?.messages || []).map(m => [m.id, m]));
-          return { ...chat, unread_count: committed?.unread_count ?? chat.unread_count, messages: chat.messages.flatMap(m => current.has(m.id)
-            ? [{ ...m, reactions: current.get(m.id).reactions }] : []) };
+          const messages = chat.messages.flatMap(row => {
+            const latest = current.get(row.id);
+            if (!latest) return [];
+            const body = isLocalPending(latest) ? row : preferMessageBody(latest, row);
+            // Do not turn a transient local preview into the durable attachment.
+            const media = typeof body.media === 'string' && body.media.startsWith('blob:') ? row.media : body.media;
+            return [{ ...body, media, read: latest.read, readForViewer: latest.readForViewer,
+              reads: latest.reads, reactions: latest.reactions }];
+          });
+          return { ...chat, unread_count: committed?.unread_count ?? chat.unread_count, messages };
         });
         void saveCachedChatList(updatedChats, currentUserId);
       } else {
@@ -181,8 +189,14 @@ export function useChatLoader({
               if (current() && c.id === chat.id && (!c.messages?.length
                 || (c.messages.length === 1 && cached.some((message) => message.id === c.messages[0].id)))) {
                 const preview = c.messages?.[0];
-                return { ...c, messages: cached.map(message => message.id === preview?.id && preview.reactions != null
-                  ? { ...message, reactions: preview.reactions } : message) };
+                // Disk cannot acknowledge an in-flight send or replace an edit/read
+                // already delivered through the sidebar or realtime.
+                if (preview && isLocalPending(preview)) return c;
+                return { ...c, messages: cached.map(message => {
+                  const row = Array.isArray(message.reads)
+                    ? readStateForViewer(message, currentUserId, dataService.isLive()) : message;
+                  return row.id === preview?.id ? reconcileConfirmed(preview, row, preview.reactions != null) : row;
+                }) };
               }
               return c;
             }));
@@ -204,7 +218,7 @@ export function useChatLoader({
           });
 
           const decrypted = excludeDeleted(await Promise.all(
-            msgs.map((m) => decryptMessageFields(m, sharedKey, chat.type === 'personal'))
+            msgs.map((m) => decryptMessageFields(readStateForViewer(m, currentUserId, dataService.isLive()), sharedKey, chat.type === 'personal'))
           ), chat.id, cursor);
           if (!current()) return;
           markSnapshot(decrypted, snapshotReactionArrays.current);
@@ -215,10 +229,10 @@ export function useChatLoader({
               // This background read cannot disprove a newer live arrival.
               // Leave the visible row and its cache alone rather than replace
               // them with an incomplete page.
-              if (preview && !baseline.has(preview.id) && !decrypted.some(m => m.id === preview.id)) return c;
-              const messages = preview && baseline.get(preview.id) !== preview.reactions
-                ? decrypted.map(m => m.id === preview.id ? { ...m, reactions: preview.reactions } : m)
-                : decrypted;
+              if (preview && (isLocalPending(preview) || !baseline.has(preview.id))
+                && !decrypted.some(m => m.id === preview.id)) return c;
+              const messages = preview ? decrypted.map(m => m.id === preview.id && !isLocalPending(preview)
+                ? reconcileConfirmed(preview, m, baseline.get(preview.id) !== preview.reactions) : m) : decrypted;
               return { ...c, messages };
             }
             return c;

@@ -16,7 +16,7 @@ export const createV1MessageCompatibilityAdapter = ({
    * @param {string | null | undefined} replyToId
    * @param {string | null | undefined} media
    * @param {string | null} [customId] client-generated id (optimistic/offline sends)
-   * @param {{ forwardedFrom?: { name: string } | string | null }} [metadata] the offline queue passes a JSON or E2EE-encrypted string
+   * @param {{ forwardedFrom?: { name: string } | string | null, recoverRecordingReceipt?: boolean }} [metadata] the offline queue passes a JSON or E2EE-encrypted string
    */
   async sendMessage(chatId, senderId, text, replyToId, media, customId = null, metadata = {}) {
     const finalId = customId || randomUUID();
@@ -30,6 +30,14 @@ export const createV1MessageCompatibilityAdapter = ({
         reply_to: replyToId,
         ...(metadata.forwardedFrom ? { forwarded_from: metadata.forwardedFrom } : {})
       }).select().single();
+      // A manual retry of a known recording can race its previously accepted
+      // INSERT. A uniqueness error alone is not proof that this account sent it.
+      if (customId && metadata.recoverRecordingReceipt === true && error?.code === '23505') {
+        const { data: row, error: lookupError } = await requireClient(client).from('messages')
+          .select('id,chat_id,sender_id,created_at').eq('id', finalId).eq('chat_id', chatId).eq('sender_id', senderId).maybeSingle();
+        if (lookupError) throw lookupError;
+        if (row?.id === finalId && row.chat_id === chatId && row.sender_id === senderId) return row;
+      }
       if (error) throw error;
       return data;
     }

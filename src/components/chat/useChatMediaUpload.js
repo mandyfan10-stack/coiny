@@ -48,6 +48,9 @@ export default function useChatMediaUpload({
   isBlocked,
 }) {
   const [progress, setProgress] = useState(null);
+  // A retry is the same recording and message, not another storage object.
+  // Weak keys release the receipt once the in-memory take is discarded.
+  const recordingReceipts = useRef(new WeakMap());
   const scopeRef = useRef({ chatId: activeChat?.id, userId: currentUser?.id });
   if (scopeRef.current.chatId !== activeChat?.id || scopeRef.current.userId !== currentUser?.id) {
     scopeRef.current = { chatId: activeChat?.id, userId: currentUser?.id };
@@ -86,12 +89,26 @@ export default function useChatMediaUpload({
     requiresE2EE ? encryptFileForE2EE(blob, await resolveSharedKeyForUpload()) : blob
   );
 
-  const uploadToAttachments = async (fileName, blob, contentType) => {
+  const uploadToAttachments = async (fileName, blob, contentType, recordingReceipt = null) => {
     const filePath = `${activeChat.id}/${currentUser.id}/${fileName}`;
     const { error } = await supabase.storage
       .from(ATTACHMENTS_BUCKET)
       .upload(filePath, blob, { contentType });
-    if (error) throw error;
+    if (error) {
+      // Only a prior transport failure for these exact immutable bytes/path
+      // makes a subsequent, typed AlreadyExists a receipt. Never overwrite.
+      const typedConflict = error.code === 'ResourceAlreadyExists' && Number(error.status) === 409;
+      const sameRecordingExists = typedConflict && recordingReceipt?.unknownUpload && !recordingReceipt.unexpectedConflict;
+      if (!sameRecordingExists) {
+        if (recordingReceipt && typedConflict) recordingReceipt.unexpectedConflict = true;
+        // Storage wraps WebKit's fetch TypeError("Load failed"). Unwrap only
+        // a recognized transport cause, never a concrete server rejection.
+        const transportError = recordingReceipt && error.name === 'StorageUnknownError' && isNetworkError(error.originalError)
+          ? error.originalError : error;
+        if (recordingReceipt && isNetworkError(transportError)) recordingReceipt.unknownUpload = true;
+        throw transportError;
+      }
+    }
     return createStorageReference(ATTACHMENTS_BUCKET, filePath);
   };
 
@@ -149,14 +166,23 @@ export default function useChatMediaUpload({
   const uploadAndSendRecord = async (blob, mode, isCurrent = () => true) => {
     if (!isCurrent()) return;
     const finishUpload = beginUpload();
-    const messageId = crypto.randomUUID();
+    let receipt = recordingReceipts.current.get(blob);
+    const retry = !!receipt;
+    if (!receipt) {
+      receipt = { messageId: crypto.randomUUID(), reference: null, attemptedMessage: false, unknownUpload: false, unexpectedConflict: false };
+      recordingReceipts.current.set(blob, receipt);
+    }
+    const { messageId } = receipt;
     const mediaType = getRecordingMediaType(mode);
     const caption = getRecordingCaption(mode);
     // This handler is captured when the gesture starts, including original reply.
     const deliver = async (media, offlineBlob = null) => {
       if (!isCurrent()) return;
+      const recoverRecordingReceipt = retry && receipt.attemptedMessage;
+      receipt.attemptedMessage = true;
       const result = await sendMessage(
-        caption, replyingTo?.id, media, offlineBlob, offlineBlob ? mediaType : null, messageId, { chatId: activeChat.id }
+        caption, replyingTo?.id, media, offlineBlob, offlineBlob ? mediaType : null, messageId,
+        { chatId: activeChat.id, recoverRecordingReceipt }
       );
       if (result === false) throw new Error('Не удалось отправить запись.');
       if (isCurrent()) acknowledgeReply();
@@ -169,18 +195,27 @@ export default function useChatMediaUpload({
       }
 
       if (isSupabaseConfigured) {
+        if (receipt.reference) {
+          await deliver(receipt.reference);
+          return true;
+        }
         if (!navigator.onLine) {
           await deliver(null, blob);
           return true;
         }
         // E2EE chats must never fall back to uploading plaintext.
-        const blobToUpload = await prepareBlobForUpload(blob);
+        // Encryption can produce a fresh wire representation each time; a
+        // possibly accepted upload must always be retried with identical bytes.
+        const blobToUpload = receipt.prepared || await prepareBlobForUpload(blob);
         if (!isCurrent()) return;
+        receipt.prepared = blobToUpload;
         const reference = await uploadToAttachments(
           `msg_${messageId}.${extensionForMedia(blob.type, mediaType)}`,
           blobToUpload,
-          blobToUpload.type || blob.type,
+          blobToUpload.type || blob.type, receipt,
         );
+        receipt.reference = reference;
+        receipt.prepared = null;
         await deliver(reference);
       } else {
         const dataUrl = await readAsDataUrl(blob);
@@ -189,7 +224,7 @@ export default function useChatMediaUpload({
       return true;
     } catch (err) {
       if (!isCurrent()) return;
-      if (isNetworkError(err)) {
+      if (isNetworkError(err) && !receipt.reference) {
         try {
           await deliver(null, blob);
           return true;

@@ -69,6 +69,12 @@ supabase.channel = () => {
       if (event === 'postgres_changes' && filter.table === 'messages' && filter.event === 'DELETE') {
         controller.emitMessageDelete = (old) => callback({ old });
       }
+      if (event === 'postgres_changes' && filter.table === 'messages' && filter.event === 'UPDATE') {
+        controller.emitMessageUpdate = (row) => callback({ new: row });
+      }
+      if (event === 'postgres_changes' && filter.table === 'message_reads' && filter.event === 'INSERT') {
+        controller.emitRead = (row) => callback({ new: row });
+      }
       return channel;
     },
     subscribe: () => channel, unsubscribe: async () => {},

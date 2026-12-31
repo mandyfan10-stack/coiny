@@ -279,6 +279,95 @@ test('polite peer falls back for older clients that cannot delegate a restart', 
   h.session.dispose();
 });
 
+test('a healed transport cancels only the obsolete delegated restart, not future failures', async () => {
+  const h = harness();
+  h.pc.state('connected');
+  h.pc.state('disconnected');
+  await h.advance(3_000); // First restart request is lost.
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].type, 'restart-request');
+  h.pc.state('connected');
+  await h.advance(9_000);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.pc.offers.length, 0);
+  assert.equal(h.timers.size, 0);
+  h.pc.state('failed');
+  await h.advance(7_000); // New persistent failure still gets the legacy fallback.
+  assert.equal(h.sent.filter(signal => signal.type === 'restart-request').length, 5);
+  assert.equal(h.pc.offers.length, 1);
+  h.session.dispose();
+});
+
+test('an explicit retry begun on a healthy transport survives a redundant connected event', async () => {
+  const h = harness();
+  h.pc.state('connected');
+  await h.session.recover({ force: true });
+  h.pc.state('connected');
+  await h.advance(7_000);
+  assert.equal(h.sent.filter(signal => signal.type === 'restart-request').length, 4);
+  assert.equal(h.pc.offers.length, 1);
+  h.session.dispose();
+});
+
+test('a fallback waiting for TURN preserves a healed path, but honors an explicit healthy retry', async () => {
+  for (const explicit of [false, true]) {
+    let finishRefresh;
+    const h = harness({ prepareRestart: () => new Promise(resolve => { finishRefresh = resolve; }) });
+    h.pc.state('connected');
+    if (explicit) await h.session.recover({ force: true });
+    else h.pc.state('failed');
+    await h.advance(7_000);
+    assert.equal(typeof finishRefresh, 'function');
+    h.pc.state('connected');
+    finishRefresh({ iceServers: [] });
+    await drain();
+    assert.equal(h.pc.configurations.length, explicit ? 1 : 0);
+    assert.equal(h.pc.offers.length, explicit ? 1 : 0);
+    h.session.dispose();
+  }
+});
+
+test('a transport that heals during automatic offer creation never installs or sends stale ICE credentials', async () => {
+  let finishOffer;
+  const h = harness({ polite: false });
+  h.pc.createOffer = () => new Promise(resolve => { finishOffer = resolve; });
+  h.pc.state('failed');
+  await drain();
+  assert.equal(typeof finishOffer, 'function');
+  h.pc.state('connected');
+  finishOffer({ type: 'offer', sdp: 'v=0\r\na=ice-ufrag:stale\r\n' });
+  await drain();
+  assert.equal(h.pc.signalingState, 'stable');
+  assert.equal(h.sent.length, 0);
+  h.session.dispose();
+});
+
+test('a late reconnect after an exhausted offer rollback still completes pending audio sender repair', async () => {
+  for (const polite of [false, true]) {
+    const replacements = [];
+    const track = { kind: 'audio', readyState: 'live' };
+    const sender = { track, async replaceTrack(value) { replacements.push(value); this.track = value; } };
+    const pc = new Peer(); pc.getSenders = () => [sender];
+    let finishRefresh;
+    const h = harness({ pc, polite, prepareRestart: () => new Promise(resolve => { finishRefresh = resolve; }) });
+    await h.session.negotiate();
+    await h.advance(60_000); // The pending, unanswered offer is exhausted and must be rolled back.
+    h.pc.state('failed');
+    await drain();
+    assert.equal(h.pc.rollbacks, 1);
+    h.pc.state('connected');
+    if (polite) await h.advance(7_000);
+    assert.equal(typeof finishRefresh, 'function');
+    finishRefresh(null);
+    await drain();
+    const fresh = h.sent.find(signal => signal.iceRestart);
+    assert.ok(fresh);
+    await h.session.receive(answer(fresh));
+    assert.deepEqual(replacements, [null, track]);
+    h.session.dispose();
+  }
+});
+
 test('dispose and replaced call generations prevent deferred work and leave no timers', async () => {
   let resolve; let current = true;
   const h = harness({ polite: false, isCurrent: () => current, prepareRestart: () => new Promise((done) => { resolve = done; }) });

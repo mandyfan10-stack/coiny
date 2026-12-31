@@ -123,3 +123,15 @@ test('mock CI exercises the installed service worker after browser installation'
   const installed=job.indexOf('npx playwright install --with-deps chromium webkit');
   assert.ok(installed >= 0 && job.indexOf('run: node tests/pwa/offline.mjs') > installed);
 });
+
+test('mock job reserves separate time for slow browser provisioning and the UI matrix', () => {
+  const job = workflow.slice(workflow.indexOf('  mock-ui-e2e:'), workflow.indexOf('  supabase:'));
+  const jobLimit = Number(job.match(/^    timeout-minutes: (\d+)$/m)?.[1]);
+  const matrix = job.split('      - name: Test settings and responsive chat UI\n')[1]?.split('      - name: ')[0];
+  assert.ok(matrix, 'missing mock UI matrix');
+  const matrixLimit = Number(matrix.match(/^        timeout-minutes: (\d+)$/m)?.[1]);
+  assert.match(matrix, /^        run: npm run test:ui$/m);
+  assert.equal(matrixLimit, 35, 'keep the independent UI timeout');
+  // One hosted run spent 40m13s reaching the matrix. Leave time for the final smoke and diagnostics too.
+  assert.ok(jobLimit >= matrixLimit + 45, 'reserve 45 minutes outside the matrix for setup, smoke and cleanup');
+});
