@@ -1354,3 +1354,29 @@ test('unrelated inserts cannot acknowledge a failed composer send', async ({page
  await expect(input(page)).toHaveValue(text);
  await expect.poll(() => page.evaluate(() => window.__messageOperations.alerts.length)).toBe(1);
 });
+
+for (const mode of ['send', 'edit']) {
+ test(`IME confirmation does not ${mode} unfinished chat text`, async ({page}) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await open(page);
+  if (mode === 'edit') await action(page, 'one', 'Изменить');
+  const composer = input(page);
+  await composer.fill('にほ');
+  // Some IMEs finish composition before the confirming keydown; legacy
+  // keyCode 229 still marks the key as owned by the input method.
+  for (const flags of [{ isComposing:true }, { isComposing:false, keyCode:229 }]) {
+   const handledByApp = await composer.evaluate((el, flags) => !el.dispatchEvent(
+    new KeyboardEvent('keydown', { key:'Enter', bubbles:true, cancelable:true, ...flags })
+   ), flags);
+   expect(handledByApp).toBe(false);
+   await expect(composer).toHaveValue('にほ');
+  }
+  expect(await page.evaluate(() => window.__messageOperations.requests)).toEqual([]);
+  await composer.fill('日本');
+  await composer.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.requests.map(({kind,text}) => [kind,text])))
+   .toEqual([[mode,'日本']]);
+  await expect(composer).toHaveValue('');
+  await expect(page.locator('[data-message-id]').filter({hasText:'日本'})).toHaveCount(1);
+ });
+}

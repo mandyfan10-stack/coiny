@@ -54,6 +54,13 @@ export default function NewChatModal() {
     (dialog.querySelector('input:not([type="hidden"])') || dialog).focus({ preventScroll: true });
 
     const onKeyDown = event => {
+      if (dialog.contains(event.target) && event.target instanceof HTMLInputElement &&
+          (event.isComposing || event.keyCode === 229)) {
+        // Candidate confirmation must not implicitly submit the managed-chat
+        // form. Leave Escape to the input method rather than discarding drafts.
+        if (event.key === 'Enter' && event.target.form) event.preventDefault();
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();

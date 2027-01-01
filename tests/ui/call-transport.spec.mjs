@@ -1340,3 +1340,29 @@ test('turning on self-view does not take the spotlight away from the other calle
   await page.getByTitle('Завершить звонок', {exact:true}).click();
   await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
 });
+
+test('keyboard users can choose either camera in the grid and keep focus on its spotlight control', async ({page}) => {
+  await openCallerOverlayCall(page);
+  await page.getByRole('button', {name:'Camera B', exact:true}).evaluate(button => button.click());
+  await page.getByTitle('Включить камеру', {exact:true}).click();
+  const gridToggle = page.getByTitle('Сетка (Grid View)', {exact:true});
+  for (const [index, key] of [[0, 'Enter'], [1, 'Space']]) {
+    await gridToggle.focus();
+    await page.keyboard.press('Enter');
+    const tiles = page.locator('.discord-grid-tile');
+    await expect(tiles).toHaveCount(2);
+    // Navigate from the persistent toolbar, not by focusing the tile from JS.
+    for (let i = 0; i < 8 && !(await tiles.nth(index).evaluate(el => el === document.activeElement)); i++) {
+      await page.keyboard.press('Tab');
+    }
+    await expect(tiles.nth(index)).toBeFocused();
+    const label = await tiles.nth(index).locator('.discord-tile-name-tag span').last().textContent();
+    await page.keyboard.press(key);
+    await expect(page.locator('.discord-stage-name')).toHaveText(label);
+    const selected = page.getByTitle('Переключить на: ' + label, {exact:true});
+    await expect(selected).toBeFocused();
+    await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.getByTitle('Завершить звонок', {exact:true}).click();
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+});

@@ -386,7 +386,8 @@ export default function ChatArea() {
   };
 
   const handleKeyPress = (e) => {
-    if (e.nativeEvent.isComposing || e.isComposing) return;
+    // Some IMEs finish composition before dispatching its confirming key.
+    if (e.nativeEvent.isComposing || e.isComposing || e.nativeEvent.keyCode === 229) return;
     if (sending) return;
     if (e.key === 'Escape' && editingMessage) { e.preventDefault(); e.stopPropagation(); cancelEdit(); return; }
     if (e.key === 'ArrowUp' && !inputVal && !editingMessage) {

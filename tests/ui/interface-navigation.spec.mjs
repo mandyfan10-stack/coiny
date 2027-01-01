@@ -332,6 +332,59 @@ for (const [type, title, action] of [
     await expect(modal.getByRole('button', { name: 'Повторить поиск' })).toHaveCount(0);
   });
 
+  if (type !== 'personal') test(`new-chat ${type}: committing a name or invite IME candidate does not create the chat`, async ({ page, context, browserName }) => {
+    await page.routeWebSocket(/.*/, () => {});
+    await page.route(/^https?:/, route => ['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+    const modal = await start(page);
+    const name = modal.getByRole('textbox');
+    const lookup = modal.getByRole('searchbox');
+    for (const field of [name, lookup]) {
+      await field.focus();
+      if (browserName === 'chromium') {
+        const ime = await context.newCDPSession(page);
+        try {
+          await ime.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 });
+          await field.press('Enter');
+          expect(await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat'))).toEqual([]);
+          await ime.send('Input.insertText', { text: '日本' });
+          await expect(field).toHaveValue('日本');
+        } finally { await ime.detach(); }
+      } else {
+        // WebKit's OS candidate window cannot be driven in this harness.
+        await field.fill('にほ');
+        for (const signal of [{ isComposing:true }, { keyCode:229 }]) {
+          const canceled = await field.evaluate((el, flags) => !el.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', ...flags, bubbles: true, cancelable: true,
+          })), signal);
+          expect(canceled).toBe(true);
+        }
+        await field.fill('日本');
+      }
+    }
+    await lookup.press('Enter');
+    await expect(modal).toBeVisible();
+    await name.fill('日本語');
+    await name.press('Enter');
+    const creations = await page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'createChat'));
+    expect(creations.map(r => [r.name, r.type])).toEqual([['日本語', type]]);
+  });
+
+  test(`new-chat ${type}: canceling an IME candidate does not discard the dialog`, async ({ page }) => {
+    await page.routeWebSocket(/.*/, () => {});
+    await page.route(/^https?:/, route => ['127.0.0.1','localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+    const modal = await start(page);
+    const field = type === 'personal' ? modal.getByRole('searchbox') : modal.getByRole('textbox');
+    await field.fill('にほ');
+    for (const signal of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.dispatchEvent('keydown', { key: 'Escape', ...signal });
+      await expect(modal).toBeVisible();
+      await expect(field).toHaveValue('にほ');
+      await expect(field).toBeFocused();
+    }
+    await field.press('Escape');
+    await expect(modal).toBeHidden();
+  });
+
   if (type !== 'personal') test(`new-chat ${type}: searching for members never implicitly publishes an empty group or channel`, async ({ page }) => {
     const modal = await start(page);
     const input = modal.getByRole('searchbox');

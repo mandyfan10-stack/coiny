@@ -42,6 +42,13 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
   const requestedSendRef = useRef(null);
   const streamRef = useRef(null);
   const recordingTimerRef = useRef(null);
+  const captureClock = useRef({ elapsedMs: 0, startedAt: null });
+  const refreshDuration = useCallback(() => {
+    const { elapsedMs, startedAt } = captureClock.current;
+    if (startedAt !== null) {
+      setRecordDuration(Math.floor((elapsedMs + performance.now() - startedAt) / 1000));
+    }
+  }, []);
   const recordStartX = useRef(0);
   const recordStartY = useRef(0);
   const isCancelledRef = useRef(false);
@@ -65,6 +72,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
     const handleGlobalPointerCancel = (event) => recordPointerCancelHandlerRef.current?.(event);
 
     mountedRef.current = true;
+    document.addEventListener('visibilitychange', refreshDuration);
     window.addEventListener('pointermove', handleGlobalPointerMove, { passive: false });
     window.addEventListener('pointerup', handleGlobalPointerUp);
     window.addEventListener('pointercancel', handleGlobalPointerCancel);
@@ -90,20 +98,27 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
     };
 
     return () => {
+      document.removeEventListener('visibilitychange', refreshDuration);
       window.removeEventListener('pointermove', handleGlobalPointerMove);
       window.removeEventListener('pointerup', handleGlobalPointerUp);
       window.removeEventListener('pointercancel', handleGlobalPointerCancel);
       cleanupRecorder();
     };
-  }, []);
+  }, [refreshDuration]);
 
+  // Timers can be throttled or suspended; count captured segments, not ticks.
   const startDurationTimer = () => {
-    recordingTimerRef.current = setInterval(() => {
-      setRecordDuration(previous => previous + 1);
-    }, 1000);
+    captureClock.current.startedAt = performance.now();
+    recordingTimerRef.current = setInterval(refreshDuration, 1000);
   };
 
   const stopDurationTimer = () => {
+    const clock = captureClock.current;
+    if (clock.startedAt !== null) {
+      clock.elapsedMs += performance.now() - clock.startedAt;
+      clock.startedAt = null;
+      setRecordDuration(Math.floor(clock.elapsedMs / 1000));
+    }
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
@@ -155,6 +170,7 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
     pointerReleasedRef.current = true;
     activeRecordPointerIdRef.current = null;
     setLockHint(false);
+    captureClock.current = { elapsedMs: 0, startedAt: null };
     setRecordDuration(0);
     if (videoPreviewRef.current) {
       try {
@@ -360,9 +376,11 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
 
   const pauseRecording = () => {
     try {
-      if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.pause();
+      if (mediaRecorderRef.current?.state !== 'recording') return;
+      mediaRecorderRef.current.pause();
     } catch (error) {
       console.error('Failed to pause media recorder:', error);
+      return;
     }
 
     setIsRecordingPaused(true);
@@ -380,9 +398,11 @@ export default function useMediaRecorder({ uploading, onRecorded, scopeKey }) {
 
   const resumeRecording = () => {
     try {
-      if (mediaRecorderRef.current?.state === 'paused') mediaRecorderRef.current.resume();
+      if (mediaRecorderRef.current?.state !== 'paused') return;
+      mediaRecorderRef.current.resume();
     } catch (error) {
       console.error('Failed to resume media recorder:', error);
+      return;
     }
 
     setIsRecordingPaused(false);

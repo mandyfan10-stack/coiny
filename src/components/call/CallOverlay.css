@@ -779,6 +779,9 @@
 }
 
 .discord-grid-tile {
+  padding: 0;
+  color: inherit;
+  font: inherit;
   background: rgba(14, 22, 33, 0.85);
   border: 2px solid rgba(255, 255, 255, 0.1);
   border-radius: 16px;
@@ -789,6 +792,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.discord-grid-tile:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
 }
 
 .discord-grid-tile:hover {

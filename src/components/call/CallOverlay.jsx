@@ -204,6 +204,16 @@ export default function CallOverlay() {
   const [viewMode, setViewMode] = useState('spotlight'); // 'spotlight' | 'grid'
   const [selectedStreamId, setSelectedStreamId] = useState(null);
   const prevStreamsRef = useRef(new Set());
+  const selectedFilmstripRef = useRef(null);
+  const focusChosenCamera = useRef(false);
+
+  // Keyboard activation unmounts the grid button. Continue navigation on
+  // its counterpart rather than sending the next Tab back to the chat.
+  useEffect(() => {
+    if (!focusChosenCamera.current) return;
+    focusChosenCamera.current = false;
+    selectedFilmstripRef.current?.focus({ preventScroll: true });
+  }, [viewMode]);
 
   // Auto-fit screen shares when selected
   useEffect(() => {
@@ -568,10 +578,13 @@ export default function CallOverlay() {
             /* 1. GRID VIEW (All streams equal tiles) */
             <div className={`call-discord-grid-view count-${Math.min(streamTiles.length, 6)}`}>
               {streamTiles.map((tile) => (
-                <div
+                <button
+                  type="button"
                   key={tile.id}
                   className={`discord-grid-tile ${tile.speaking ? 'speaking' : ''} ${tile.isScreen ? 'is-screen-tile' : ''}`}
-                  onClick={() => {
+                  aria-label={`Развернуть: ${tile.name}`}
+                  onClick={(event) => {
+                    focusChosenCamera.current = event.detail === 0;
                     setSelectedStreamId(tile.id);
                     setViewMode('spotlight');
                   }}
@@ -589,18 +602,18 @@ export default function CallOverlay() {
                     muted={tile.isLocal}
                     className={`discord-tile-video ${isVideoContain ? 'is-contain' : 'is-cover'}`}
                   />
-                  <div className="discord-tile-overlay">
-                    <div className="discord-tile-name-tag">
+                  <span className="discord-tile-overlay">
+                    <span className="discord-tile-name-tag">
                       {tile.isScreen && <span className="discord-live-badge">LIVE</span>}
                       <span>{tile.name}</span>
-                    </div>
+                    </span>
                     {tile.muted && (
-                      <div className="discord-tile-muted-badge">
+                      <span className="discord-tile-muted-badge">
                         <MicOff size={13} />
-                      </div>
+                      </span>
                     )}
-                  </div>
-                </div>
+                  </span>
+                </button>
               ))}
             </div>
           ) : (
@@ -638,6 +651,8 @@ export default function CallOverlay() {
                   <button
                     key={tile.id}
                     type="button"
+                    ref={focusedTile?.id === tile.id ? selectedFilmstripRef : null}
+                    aria-pressed={focusedTile?.id === tile.id}
                     className={`discord-filmstrip-item ${focusedTile?.id === tile.id ? 'is-selected' : ''} ${tile.speaking ? 'speaking' : ''}`}
                     onClick={() => setSelectedStreamId(tile.id)}
                     title={`Переключить на: ${tile.name}`}

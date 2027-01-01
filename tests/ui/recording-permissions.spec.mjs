@@ -15,6 +15,8 @@ async function openRecorder(page, { delayed = false, adapter = false } = {}) {
         mimeType = 'audio/webm';
         static isTypeSupported(type) { return type.startsWith('audio/webm'); }
         start() { this.state = 'recording'; }
+        pause() { this.state = 'paused'; }
+        resume() { this.state = 'recording'; }
         stop() {
           this.state = 'inactive';
           queueMicrotask(() => this.onstop?.());
@@ -56,6 +58,76 @@ const setSettings = (page, settings) => page.evaluate(patch => {
 
 for (const adapter of [false, true]) {
   test.describe(adapter ? 'WebKit track lifecycle (simulated encoder)' : 'native recorder', () => {
+    test('duration reflects capture time after delayed ticks and excludes pauses', async ({ page }) => {
+      await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+      await openRecorder(page, { adapter });
+      // Compress elapsed time, not the capture lifecycle: the composer uses a
+      // real encoder on Chromium and a real audio track on both engines.
+      await page.evaluate(() => {
+        let clock = 10000;
+        Object.defineProperty(performance, 'now', { configurable: true, value: () => clock });
+        window.advanceCaptureClock = ms => { clock += ms; };
+      });
+      const advance = ms => page.evaluate(ms => window.advanceCaptureClock(ms), ms);
+      const timer = page.locator('.record-timer');
+      const pause = page.getByRole('button', { name: 'Приостановить запись', exact: true });
+      const resume = page.getByRole('button', { name: 'Продолжить запись', exact: true });
+      const discard = page.getByRole('button', { name: 'Удалить запись', exact: true });
+
+      await record(page);
+      await expect(timer).toHaveText('0:00');
+      await advance(65750);
+      await expect(timer).toHaveText('1:05'); // first delayed timer tick catches up
+      await pause.click();
+      await expect(resume).toBeVisible();
+      await advance(120000);
+      await expect(timer).toHaveText('1:05');
+      await resume.click();
+      await expect(pause).toBeVisible();
+      await advance(250);
+      await pause.click(); // partial seconds before and after the pause add up
+      await expect(timer).toHaveText('1:06');
+      await discard.click();
+      await expect(timer).toHaveCount(0);
+      await expect.poll(() => trackStates(page)).toEqual(['ended']);
+      await advance(10000);
+      await record(page);
+      await expect(timer).toHaveText('0:00');
+      await advance(2000);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(timer).toHaveText('0:02');
+      await discard.click();
+      await expect.poll(() => trackStates(page)).toEqual(['ended', 'ended']);
+      await expect(page.locator('.message-row')).toHaveCount(6);
+    });
+
+    test('a rejected recorder pause or resume does not change the displayed capture state', async ({ page }) => {
+      await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+      await openRecorder(page, { adapter });
+      await record(page);
+      const pause = page.getByRole('button', { name: 'Приостановить запись', exact: true });
+      const resume = page.getByRole('button', { name: 'Продолжить запись', exact: true });
+      for (const [method, button, after] of [['pause', pause, resume], ['resume', resume, pause]]) {
+        // Simulate only the browser refusing this operation. The retry uses
+        // the original encoder, track and same button without remounting.
+        await page.evaluate(method => {
+          const proto = MediaRecorder.prototype;
+          const original = proto[method];
+          proto[method] = function () {
+            proto[method] = original;
+            throw new DOMException('Recorder transition refused', 'InvalidStateError');
+          };
+        }, method);
+        await button.click();
+        await expect(button).toBeVisible();
+        await expect(after).toHaveCount(0);
+        await button.click();
+        await expect(after).toBeVisible();
+      }
+      await page.getByRole('button', { name: 'Удалить запись', exact: true }).click();
+      await expect.poll(() => trackStates(page)).toEqual(['ended']);
+    });
+
     for (const [restriction, settings] of [
       ['all posting', { only_admins_can_post: true }],
       ['media only', { allow_media: false }],

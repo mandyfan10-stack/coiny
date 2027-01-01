@@ -417,12 +417,11 @@ test('REACTION MUTATION STRESS: 200 rapid concurrent toggles with user isolation
 });
 
 test('DATE DIVIDER BOUNDARY STRESS: Day transition calculation across midnight & multi-day history', () => {
-  function formatDateDivider(timestamp) {
+  function formatDateDivider(timestamp, today) {
     if (!timestamp) return null;
     const date = new Date(timestamp);
     if (Number.isNaN(date.getTime())) return null;
-    const today = new Date();
-    const yesterday = new Date();
+    const yesterday = new Date(today);
     yesterday.setDate(today.getDate() - 1);
 
     if (date.toDateString() === today.toDateString()) {
@@ -439,32 +438,33 @@ test('DATE DIVIDER BOUNDARY STRESS: Day transition calculation across midnight &
     });
   }
 
-  const now = new Date();
-  const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
-  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0);
-  const twoDaysAgoDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 0, 0);
-  const twoDaysAgoDate2 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 5, 0);
+  // Local noon makes each ISO timestamp round-trip to the intended calendar day.
+  for (const [now, expectedOlderDate] of [
+    [new Date(2026, 6, 15, 12), '13 июля'],
+    [new Date(2027, 0, 1, 12), '30 декабря 2026 г.'],
+  ]) {
+    const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
+    const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0);
+    const twoDaysAgoDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 0, 0);
+    const twoDaysAgoDate2 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 5, 0);
 
-  const messages = [
-    { id: 'm1', timestamp: twoDaysAgoDate.toISOString() },
-    { id: 'm2', timestamp: twoDaysAgoDate2.toISOString() }, // Same day (2 days ago) -> No divider
-    { id: 'm3', timestamp: yesterdayDate.toISOString() },   // Crosses day -> Divider "Вчера"
-    { id: 'm4', timestamp: todayDate.toISOString() }       // Crosses day -> Divider "Сегодня"
-  ];
+    const messages = [
+      { id: 'm1', timestamp: twoDaysAgoDate.toISOString() },
+      { id: 'm2', timestamp: twoDaysAgoDate2.toISOString() }, // Same day (2 days ago) -> No divider
+      { id: 'm3', timestamp: yesterdayDate.toISOString() },   // Crosses day -> Divider "Вчера"
+      { id: 'm4', timestamp: todayDate.toISOString() }       // Crosses day -> Divider "Сегодня"
+    ];
 
-  const renderedDividers = messages.map((msg, index) => {
-    const prevMsg = messages[index - 1];
-    const showDateDivider = !prevMsg || (
-      new Date(msg.timestamp).toDateString() !== new Date(prevMsg.timestamp).toDateString()
-    );
-    return showDateDivider ? formatDateDivider(msg.timestamp) : null;
-  });
+    const renderedDividers = messages.map((msg, index) => {
+      const prevMsg = messages[index - 1];
+      const showDateDivider = !prevMsg || (
+        new Date(msg.timestamp).toDateString() !== new Date(prevMsg.timestamp).toDateString()
+      );
+      return showDateDivider ? formatDateDivider(msg.timestamp, now) : null;
+    });
 
-  const expectedOlderDate = twoDaysAgoDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-  assert.equal(renderedDividers[0], expectedOlderDate);
-  assert.equal(renderedDividers[1], null, 'Second message on same day must not render date divider');
-  assert.equal(renderedDividers[2], 'Вчера');
-  assert.equal(renderedDividers[3], 'Сегодня');
+    assert.deepEqual(renderedDividers, [expectedOlderDate, null, 'Вчера', 'Сегодня']);
+  }
 });
 
 // ============================================================================
