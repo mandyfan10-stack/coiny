@@ -27,6 +27,7 @@ if (shell) {
   const cacheName = prefix + shell.revision;
   const urlOf = path => new URL(path, scope).href;
   const snapshot = urlOf(shell.document);
+  const readInstalled = () => caches.match(snapshot, { cacheName }).catch(() => undefined);
   const assets = new Set(shell.files.map(([path]) => urlOf(path)));
   assets.delete(snapshot);
 
@@ -38,15 +39,18 @@ if (shell) {
     // The installed entry is ~3.2 KiB. Stop after the first page-sized prefix:
     // some mobile engines buffer later network chunks while a response is teed.
     const maxBytes = 4 * 1024;
-    if (response.status !== 200 || response.redirected || !response.body
+    if (response.status !== 200 || response.redirected
       || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || '')
       || Number(response.headers.get('content-length')) > maxBytes) return response;
+    // A zero-byte 200 HTML response cannot boot Coiny. Keep nonempty (even tiny)
+    // live HTML intact, and preserve the original response if the shell was evicted.
+    if (!response.body) return await readInstalled() || response;
     const reader = response.clone().body.getReader();
     try {
       let bytes = 0;
       while (bytes < maxBytes) {
         const { done, value } = await reader.read();
-        if (done) return response;
+        if (done) return bytes ? response : (await readInstalled() || response);
         bytes += value.byteLength;
       }
       // Never await tee cancellation: the other branch belongs to the navigation.
@@ -91,7 +95,6 @@ if (shell) {
         req.signal.addEventListener('abort', cancel, { once: true });
         if (req.signal.aborted) cancel();
         let timer, response;
-        const readInstalled = () => caches.match(snapshot, { cacheName }).catch(() => undefined);
         const network = fetch(req, { signal: abort.signal });
         const live = network.then(checkLaunchBody);
         try {
@@ -121,7 +124,7 @@ if (shell) {
         // A temporary hosting outage can still return a valid HTTP response.
         // Never replace a redirect, access denial, removed page or successful release.
         if (!response.redirected && [500, 502, 503, 504].includes(response.status)) {
-          return await caches.match(snapshot, { cacheName }).catch(() => undefined) || response;
+          return await readInstalled() || response;
         }
         return response;
       })());

@@ -101,11 +101,6 @@ function Harness() {
   setRealtimeEnabled(true);
  };
  const deletions = React.useMemo(createDeletionJournal, [user.id]);
- useChatRealtime({ currentUser: realtimeEnabled ? user : null, chats, realtimeChatIds: 'source', setChats,
-  noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
-  fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
-  e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
-  setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
  React.useEffect(() => { control.realtimeOwner = user.id; }, [user.id]);
  const activeChat = chats.find(chat => chat.id === ui.activeChatId);
  const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, chats, setChats,
@@ -113,6 +108,11 @@ function Harness() {
  const actions = useChatActions({ currentUser: user, chats, setChats, activeChatId: ui.activeChatId,
   setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: liveOutbox ? outbox.enqueueOfflineMessage : async (item) => { setQueue((previous) => [...previous, item]); return true; },
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
+ useChatRealtime({ currentUser: realtimeEnabled ? user : null, chats, realtimeChatIds: 'source', setChats,
+  noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
+  noteSendReceipt: actions.noteSendReceipt, fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
+  e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
+  setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
  React.useEffect(() => { setActiveChatId('source'); }, [setActiveChatId]);
  React.useEffect(() => { localStorage.setItem('operations-messages', JSON.stringify(chats)); }, [chats]);
  control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = liveOutbox ? outbox.offlineQueue : queue;

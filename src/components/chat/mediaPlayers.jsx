@@ -4,6 +4,7 @@ import StickerMessage from '../StickerMessage';
 import useResolvedMedia from '../../hooks/useResolvedMedia';
 import useImageFallback from '../../hooks/useImageFallback';
 import { getGifImageSources } from '../../utils/gifImageSources';
+import { prepareFiniteMediaDuration } from '../../utils/mediaDuration';
 
 // A storage miss while offline is not a permanent failure. Retry only the
 // requested bubble, without reopening the chat or refetching every attachment.
@@ -70,7 +71,7 @@ function DecryptedRegularVideoPlayer({ mediaUrl, chatId, onOpen }) {
     );
   }
   if (error || !url) return <AttachmentUnavailable retry={retry} />;
-  return <RegularVideoPlayer videoUrl={url} onOpen={onOpen} />;
+  return <RegularVideoPlayer key={url} videoUrl={url} onOpen={onOpen} />;
 }
 
 function DecryptedVoicePlayer({ mediaUrl, chatId, duration }) {
@@ -519,25 +520,64 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     const video = videoRef.current;
     if (!video) return;
 
-    const onTimeUpdate = () => setCurrentTime(video.currentTime || 0);
-    const onLoadedMetadata = () => setDuration(video.duration || 0);
+    let probe = null;
+    let stopWatching = null;
+    let attempted = false;
+    let probedDuration = 0;
+
+    const releaseProbe = () => {
+      if (!probe) return;
+      stopWatching?.();
+      stopWatching = null;
+      probe.removeEventListener('error', releaseProbe);
+      probe.removeAttribute('src');
+      probe.load();
+      probe = null;
+    };
+    const syncDuration = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        setDuration(video.duration);
+        releaseProbe();
+        return;
+      }
+      setDuration(probedDuration);
+      // A downloaded recording can be complete but have no duration header.
+      // Seek a detached player only for already-local bytes; don't disturb
+      // playback or issue a second network request for a remote/live source.
+      if (video.duration !== Infinity || attempted || !/^(?:blob|data):/i.test(videoUrl)) return;
+      attempted = true;
+      probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.addEventListener('error', releaseProbe);
+      stopWatching = prepareFiniteMediaDuration(probe, value => {
+        probedDuration = value;
+        setDuration(value);
+        releaseProbe();
+      });
+      probe.src = videoUrl;
+    };
+    const onTimeUpdate = () => setCurrentTime(Number.isFinite(video.currentTime) ? video.currentTime : 0);
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
     const onEnded = () => {
       setIsPlaying(false);
-      setCurrentTime(video.duration || 0);
+      onTimeUpdate();
     };
 
+    syncDuration();
     video.addEventListener('timeupdate', onTimeUpdate);
-    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('loadedmetadata', syncDuration);
+    video.addEventListener('durationchange', syncDuration);
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('ended', onEnded);
 
     return () => {
       fullscreenRequest.current = null;
+      releaseProbe();
       video.removeEventListener('timeupdate', onTimeUpdate);
-      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('loadedmetadata', syncDuration);
+      video.removeEventListener('durationchange', syncDuration);
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('ended', onEnded);
@@ -559,7 +599,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
   const handleSeek = (e) => {
     e.stopPropagation();
     const video = videoRef.current;
-    if (!video || !duration) return;
+    if (!video || !Number.isFinite(duration) || duration <= 0) return;
     const seekTime = (Number(e.target.value) / 100) * duration;
     video.currentTime = seekTime;
     setCurrentTime(seekTime);
@@ -595,13 +635,13 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
   };
 
   const formatVideoTime = (secs) => {
-    if (!secs || isNaN(secs)) return '0:00';
+    if (!Number.isFinite(secs) || secs <= 0) return '0:00';
     const m = Math.floor(secs / 60);
     const s = Math.floor(secs % 60);
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   return (
     <div
@@ -642,7 +682,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
         </button>
 
         <span className="regular-video-time">
-          {formatVideoTime(currentTime)} / {formatVideoTime(duration)}
+          {formatVideoTime(currentTime)} / {duration > 0 ? formatVideoTime(duration) : '–:––'}
         </span>
 
         <input
@@ -652,6 +692,8 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
           step="0.1"
           value={progressPercent}
           onChange={handleSeek}
+          disabled={duration <= 0}
+          aria-label="Перемотка видео"
           className="regular-video-seek"
           style={{ '--video-progress': `${progressPercent}%` }}
         />

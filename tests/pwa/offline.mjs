@@ -11,11 +11,18 @@ const directory = await mkdtemp(join(tmpdir(), 'coiny-test-shell-'));
 const types = { '.js':'text/javascript', '.css':'text/css', '.html':'text/html', '.png':'image/png', '.svg':'image/svg+xml', '.json':'application/json' };
 let holdNextStart = false, releaseStart;
 let nextBody = null, releaseBody;
+let emptyReply = null;
 let release = 'A', disconnected = false, corrupt = false, unavailable = 0;
 const server = createServer(async (req, res) => {
   if (disconnected) return req.socket.destroy();
   const url = new URL(req.url, 'http://127.0.0.1');
   const rel = url.pathname.substring('/Coiny/'.length) || 'index.html';
+  if (emptyReply && ['/Coiny/', '/Coiny/index.html', '/Coiny/empty-page'].includes(url.pathname)) {
+    const { type, status } = emptyReply;
+    emptyReply = null;
+    res.writeHead(status, { 'Content-Type': type, 'X-Empty-Live': 'yes', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
   if (holdNextStart && (url.pathname === '/Coiny/' || url.pathname === '/Coiny/index.html') && !url.search) {
     holdNextStart = false;
     await new Promise(resolve => { releaseStart = resolve; res.once('close', resolve); });
@@ -125,6 +132,23 @@ try {
     } finally { releaseBody?.(); }
   }
   console.log('PASS large streaming HTML, non-HTML and refused launches preserve live response');
+
+  // A gateway can complete a successful HTML request without transferring any app.
+  for (const path of ['', 'index.html']) {
+    emptyReply = { type: 'text/html; charset=utf-8', status: 200 };
+    const response = await outage.goto(start + path);
+    assert.ok(response.fromServiceWorker());
+    assert.equal(response.headers()['x-empty-live'], undefined, 'zero-byte public HTML must use the installed shell');
+    await outage.locator('#loginIdentifier').waitFor({ timeout: 3000 });
+    assert.equal(await outage.title(), 'Coiny A');
+  }
+  for (const [path, type, status] of [['', 'text/plain', 200], ['', 'text/html', 403], ['?code=synthetic', 'text/html', 200], ['empty-page', 'text/html', 200]]) {
+    emptyReply = { type, status };
+    const live = await outage.goto(start + path);
+    assert.equal(live.status(), status);
+    assert.equal(live.headers()['x-empty-live'], 'yes', 'non-HTML, denial, callback and subroute must stay live');
+  }
+  console.log('PASS empty public HTML serves installed app without masking callback, subroute, denial or non-HTML');
 
   for (const [path, status] of [['', 502], ['index.html', 503], ['', 504], ['index.html', 500]]) {
     unavailable = status;
@@ -242,7 +266,12 @@ try {
     const document = (await cache.keys()).find(r => new URL(r.url).pathname.includes('/coiny-shell-'));
     if (!document || !await cache.delete(document)) throw Error('fixture snapshot was not removed');
   });
-  disconnected = false; unavailable = 0; holdNextStart = true; releaseStart = null;
+  disconnected = false; unavailable = 0;
+  emptyReply = { type: 'text/html', status: 200 };
+  const emptyLive = await latest.goto(start);
+  assert.equal(emptyLive.status(), 200);
+  assert.equal(emptyLive.headers()['x-empty-live'], 'yes', 'without a snapshot preserve the empty network response');
+  holdNextStart = true; releaseStart = null;
   let loaded = false;
   const delayed = latest.goto(start).then(response => { loaded = true; return response; });
   try {

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 
 test.use({ reducedMotion: 'reduce' });
@@ -812,4 +813,74 @@ test('pending global contact can be selected again without opening a second copy
   await expect(page.locator('.chat-header-title')).toHaveText('Анна');
   await expect(page.locator('.sidebar').getByRole('alert')).toHaveCount(0);
   await expect(page.locator('.chat-info.open')).toHaveCount(1);
+});
+
+test.describe('drawer avatar picker', () => {
+  const avatar = page => page.getByRole('button', { name: 'Загрузить фото профиля' });
+  const image = fileURLToPath(new URL('../../public/logo192.png', import.meta.url));
+  const writes = page => page.evaluate(() => window.__interfaceTest.requests.filter(r => r.kind === 'avatar'));
+  const settle = (page, error) => page.evaluate(value => window.__interfaceTest.settleAvatar(value), error);
+  const pick = async page => {
+    const chooser = page.waitForEvent('filechooser');
+    await avatar(page).click();
+    await (await chooser).setFiles(image);
+  };
+  test.beforeEach(async ({ page }) => {
+    const external = /^(?:https?|wss?):\/\/(?!(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$))/i;
+    await page.routeWebSocket(external, ws => ws.close());
+    await page.route(external, route => route.abort());
+  });
+
+  for (const mock of [false, true]) {
+    test(`${mock ? 'local' : 'online'} picker waits for profile save, reports rejection and retries the same image`, async ({ page }) => {
+      await page.route('**/functions/v1/sanitize-public-image', route => route.fulfill({
+        json: { reference: new URL('/logo192.png', page.url()).href, path: 'fixture.png' }
+      }));
+      await ready(page, '?surface=drawer-avatar&list' + (mock ? '&mock=1' : ''));
+      await page.locator('.sidebar-menu-trigger').click();
+      await pick(page);
+      await expect.poll(async () => (await writes(page)).length).toBe(1);
+      await expect(avatar(page)).toBeDisabled();
+      expect((await writes(page))[0].patch.avatar).toMatch(mock ? /^data:image\/png;base64,/ : /\/logo192\.png$/);
+      await settle(page, 'Нет связи');
+      const error = page.getByRole('alert').filter({ hasText: 'Нет связи' });
+      await expect(error).toBeVisible();
+      await expect(page.locator('.drawer-container input[type=file]')).toHaveValue('');
+      await expect(avatar(page)).toBeEnabled();
+      await pick(page);
+      await expect.poll(async () => (await writes(page)).length).toBe(2);
+      await settle(page);
+      await expect(avatar(page)).toBeEnabled();
+      await expect(error).toHaveCount(0);
+      await expect.poll(() => avatar(page).evaluate(button => button.querySelector('img')?.naturalWidth || 0)).toBeGreaterThan(0);
+    });
+  }
+
+  test('an old upload cannot start a profile save or unlock the new account’s picker', async ({ page }) => {
+    let finish;
+    let seen = 0;
+    await page.route('**/functions/v1/sanitize-public-image', async route => {
+      seen++;
+      if (seen === 1) await new Promise(resolve => { finish = resolve; });
+      await route.fulfill({ json: { reference: 'fixture-avatar', path: 'fixture.png' } });
+    });
+    await ready(page, '?surface=drawer-avatar&list');
+    await page.locator('.sidebar-menu-trigger').click();
+    await pick(page);
+    await expect.poll(() => seen).toBe(1);
+    await page.evaluate(() => window.__interfaceTest.setUser({ id: 'other', name: 'Новый пользователь' }));
+    // Switching accounts can reset the drawer; open it if the owner UI closed it.
+    if (!await avatar(page).isVisible()) await page.locator('.sidebar-menu-trigger').click();
+    await expect(avatar(page)).toBeEnabled();
+    await pick(page);
+    await expect.poll(async () => (await writes(page)).map(r => r.owner)).toEqual(['other']);
+    await Promise.all([page.waitForResponse('**/functions/v1/sanitize-public-image'), Promise.resolve().then(() => finish())]);
+    // Wait for body parsing/microtasks by running a UI roundtrip before settling the current save.
+    await page.getByRole('button', { name: 'Закрыть меню' }).click();
+    await page.locator('.sidebar-menu-trigger').click();
+    await expect(avatar(page)).toBeDisabled();
+    await settle(page);
+    await expect(avatar(page)).toBeEnabled();
+    expect((await writes(page)).map(r => r.owner)).toEqual(['other']);
+  });
 });

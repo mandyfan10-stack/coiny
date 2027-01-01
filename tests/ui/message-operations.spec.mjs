@@ -1286,3 +1286,71 @@ for (const outcome of ['accepted','rejected','superseded','modern superseded','r
   await expect(badge).toHaveCount(0);
  });
 }
+
+for (const failure of ['network', 'rejected']) {
+ test(`composer keeps a realtime-confirmed send after the HTTP reply is lost: ${failure}`, async ({page, baseURL}) => {
+  const origin = new URL(baseURL).origin;
+  await page.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await page.goto(fixture + '?outbox');
+  await expect(input(page)).toBeVisible();
+  await page.evaluate(failure => {
+   const ops = window.__messageOperations;
+   ops.holdSend = true; ops.failNetwork = failure === 'network'; ops.failSend = failure === 'rejected';
+   ops.alerts = []; window.alert = text => ops.alerts.push(text);
+  }, failure);
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  const text = 'Сообщение уже доставлено';
+  await input(page).fill(text); await input(page).press('Enter');
+  await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+  const id = await page.evaluate(() => window.__messageOperations.requests.find(r => r.kind === 'send').id);
+  await page.evaluate(([id,text]) => window.__messageOperations.emit('messages','INSERT',{
+   id, chat_id:'source', sender_id:'self', text, created_at:'2026-10-19T13:02:00Z'
+  }), [id,text]);
+  await expect.poll(() => page.evaluate(id => window.__messageOperations.chats
+   .find(c => c.id === 'source').messages.find(m => m.id === id)?.isOptimistic, id)).toBe(false);
+  await page.evaluate(failure => {
+   // Don't let an erroneous fallback entry disappear in a background drain.
+   if (failure === 'network') {
+    Object.defineProperty(navigator, 'onLine', {configurable:true, get:() => false});
+    window.dispatchEvent(new Event('offline'));
+   }
+   window.__messageOperations.releaseSend();
+  }, failure);
+  await expect(input(page)).toBeEditable();
+  await expect(input(page)).toHaveValue('');
+  await expect(page.locator(`[data-message-id="${id}"]`)).toHaveCount(1);
+  expect(await page.evaluate(() => [window.__messageOperations.queue.length, window.__messageOperations.alerts])).toEqual([0, []]);
+  await expect.poll(() => page.evaluate(async id => {
+   const {getCachedMessagesForChat, getOfflineQueueEntry} = await import('/src/utils/indexedDbHelper.js');
+   const row = (await getCachedMessagesForChat('source','self')).find(row => row.id === id);
+   return [row?.text, row?.isPending, row?.isOptimistic, await getOfflineQueueEntry('self', id)];
+  }, id)).toEqual([text,false,false,null]);
+ });
+}
+
+test('unrelated inserts cannot acknowledge a failed composer send', async ({page, baseURL}) => {
+ const origin = new URL(baseURL).origin;
+ await page.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+ await open(page);
+ await page.evaluate(() => {
+  const ops = window.__messageOperations;
+  ops.enableRealtime(null, false); ops.holdSend = true; ops.failSend = true;
+  ops.alerts = []; window.alert = text => ops.alerts.push(text);
+ });
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ const text = 'Не терять при ошибке';
+ await input(page).fill(text); await input(page).press('Enter');
+ await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+ await page.evaluate(async () => {
+  const ops = window.__messageOperations;
+  const {id} = ops.requests.find(r => r.kind === 'send');
+  const row = {id, chat_id:'source', sender_id:'self', text:'Другое сообщение', created_at:'2026-10-19T13:02:00Z'};
+  for (const fields of [{chat_id:'target'}, {id:'other-message'}, {sender_id:'peer'}]) {
+   await ops.emit('messages','INSERT',{...row, ...fields});
+  }
+  ops.releaseSend();
+ });
+ await expect(input(page)).toBeEditable();
+ await expect(input(page)).toHaveValue(text);
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.alerts.length)).toBe(1);
+});

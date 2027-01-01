@@ -28,6 +28,7 @@ const noop = () => {};
 const surface = new URLSearchParams(location.search).get('surface');
 const requests = [];
 const memberResponses = [];
+const avatarResponses = [];
 const addMember = (chatId, username) => new Promise(resolve => {
   memberResponses.push(resolve);
   requests.push({ kind: 'addMember', chatId, username });
@@ -91,7 +92,15 @@ function Harness() {
   const { setActiveChatId } = ui;
   const activeChat = chats.find(item => item.id === ui.activeChatId);
   const updateMessages = (chatId, update) => setChats(previous => previous.map(item => item.id === chatId ? { ...item, messages: update(item.messages) } : item));
-  const updateProfile = async patch => { setCurrentUser(previous => ({ ...previous, ...patch })); return { ...currentUser, ...patch }; };
+  const updateProfile = async patch => {
+    if (surface === 'drawer-avatar') {
+      requests.push({ kind: 'avatar', owner: currentUser.id, patch });
+      const error = await new Promise(resolve => avatarResponses.push(resolve));
+      if (error) return { error: new Error(error) }; // same result shape as AuthProvider
+    }
+    setCurrentUser(previous => previous?.id === currentUser.id ? { ...previous, ...patch } : previous);
+    return { ...currentUser, ...patch };
+  };
   const recordingKeys = surface === 'recording-transport' ? window.__fixtureRecordingKeys || {} : {};
   const actions = useChatActions({ currentUser, chats, setChats, activeChatId: ui.activeChatId, setActiveChatId,
     ...(surface === 'recording-transport' ? { sharedKeysCacheRef: {current: recordingKeys},
@@ -131,7 +140,7 @@ function Harness() {
     retryCallConnection: noop, toggleCallVideo: noop, toggleCallScreenShare: noop, toggleVoiceEnhancement: noop,
     groupCallParticipants: [], clearMediaError: noop, voiceEnhancementEnabled: false };
   window.__interfaceTest = { select: ui.setActiveChatId, setTheme: ui.setTheme, setDark: ui.setIsDarkMode, setChats, setUser: setCurrentUser, respondToMemberRequest: result => memberResponses.shift()?.(result),
-    settleCreation: ok => creationResults.shift()?.(ok), openSettings: ui.openSettings, openInfo: () => ui.setIsInfoOpen(true), startCall, setCallState, openStory: () => setActiveStoryId('anna-story'), requests };
+    settleAvatar: error => avatarResponses.shift()?.(error), settleCreation: ok => creationResults.shift()?.(ok), openSettings: ui.openSettings, openInfo: () => ui.setIsInfoOpen(true), startCall, setCallState, openStory: () => setActiveStoryId('anna-story'), requests };
   React.useEffect(() => {
     if (!new URLSearchParams(location.search).has('list')) setActiveChatId('design');
   }, [setActiveChatId]);

@@ -11,6 +11,7 @@ import {
   Moon,
   X
 } from 'lucide-react';
+import { readImageAsDataUrl } from '../utils/readImageAsDataUrl';
 import { uploadSanitizedPublicImage } from '../services/publicMediaService';
 import { personAvatarFallback } from '../context/chat/avatarFallback';
 import IconButton from './ui/IconButton';
@@ -95,25 +96,37 @@ export default function MainMenuDrawer() {
   }, [isDrawerOpen, currentUser?.id, activeChatId]);
   const avatarInputRef = useRef(null);
 
+  const avatarJob = useRef(null);
+  const [avatarError, setAvatarError] = useState('');
+  useLayoutEffect(() => {
+    setIsUploading(false);
+    setAvatarError('');
+    return () => { avatarJob.current = null; };
+  }, [currentUser?.id]);
+
   const handleAvatarUpload = async (e) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setIsUploading(true);
-      try {
-        if (isSupabaseConfigured) {
-          const { reference } = await uploadSanitizedPublicImage(file, 'avatar');
-          await updateProfile({ avatar: reference });
-        } else {
-          const reader = new FileReader();
-          reader.onload = async (event) => {
-            await updateProfile({ avatar: event.target.result });
-          };
-          reader.readAsDataURL(file);
-        }
-      } catch (err) {
-        console.error("Avatar upload failed", err);
-        alert(`Ошибка при загрузке аватара: ${err.message || err}`);
-      } finally {
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = ''; // Selecting the same file again must fire a change after an error.
+    if (!file || avatarJob.current) return;
+    const job = Symbol();
+    avatarJob.current = job;
+    setIsUploading(true);
+    setAvatarError('');
+    try {
+      const reference = isSupabaseConfigured
+        ? (await uploadSanitizedPublicImage(file, 'avatar')).reference
+        : await readImageAsDataUrl(file);
+      if (avatarJob.current !== job) return;
+      const result = await updateProfile({ avatar: reference });
+      if (result?.error) throw result.error;
+    } catch (error) {
+      if (avatarJob.current === job) {
+        setAvatarError(error?.message || 'Не удалось сохранить фото профиля. Попробуйте ещё раз.');
+      }
+    } finally {
+      if (avatarJob.current === job) {
+        avatarJob.current = null;
         setIsUploading(false);
       }
     }
@@ -174,6 +187,8 @@ export default function MainMenuDrawer() {
               onClick={() => avatarInputRef.current?.click()}
               title="Загрузить фото профиля"
               aria-label="Загрузить фото профиля"
+              aria-busy={isUploading}
+              aria-describedby={avatarError ? 'drawer-avatar-error' : undefined}
               disabled={isUploading}
             >
               {renderAvatar(currentUser.avatar, personAvatarFallback(currentUser))}
@@ -188,12 +203,14 @@ export default function MainMenuDrawer() {
             </IconButton>
           </div>
 
+          {avatarError && <p id="drawer-avatar-error" role="alert">{avatarError}</p>}
           <div className="drawer-user-info-row">
             <div className="drawer-user-meta">
               <span className="drawer-user-name">
                 {currentUser.name}
               </span>
               <input
+                disabled={isUploading}
                 ref={avatarInputRef}
                 type="file"
                 accept="image/*"

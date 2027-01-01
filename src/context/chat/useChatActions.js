@@ -47,10 +47,20 @@ export function useChatActions({
   setSharedKeysCache
 }) {
   // A logout invalidates old operations even when the same account signs in again.
-  const sessionRef = useRef({ userId: currentUser?.id });
-  if (sessionRef.current.userId !== currentUser?.id) sessionRef.current = { userId: currentUser?.id };
+  const sessionRef = useRef(null);
+  if (!sessionRef.current || sessionRef.current.userId !== currentUser?.id) {
+    sessionRef.current = { userId: currentUser?.id, sends: new Set() };
+  }
   const session = sessionRef.current;
   const isCurrentSession = useCallback(() => sessionRef.current === session, [session]);
+  // Only watch active requests. The same row can arrive by Realtime before
+  // its HTTP reply, even if the chat window has since evicted that bubble.
+  const noteSendReceipt = useCallback((row) => {
+    if (!isCurrentSession() || !row?.id || row.sender_id !== session.userId) return;
+    for (const attempt of session.sends) {
+      if (attempt.id === row.id && attempt.chatId === row.chat_id) attempt.confirmed = true;
+    }
+  }, [session, isCurrentSession]);
   const lastReadRequestRef = useRef(new Map());
   const markMessagesAsRead = useCallback(async (chatId, anchor) => {
     if (!currentUser || !chatId || !anchor?.id || !canMarkVisibleChat() || !isCurrentSession()) return;
@@ -380,6 +390,7 @@ export function useChatActions({
     }
 
     return (async () => {
+      const attempt = { id: messageId, chatId: targetChatId, confirmed: false };
       try {
         let textToSend = wireText;
         let mediaToSend = media;
@@ -417,6 +428,7 @@ export function useChatActions({
         }
 
         if (!isCurrentSession()) return false;
+        session.sends.add(attempt);
         const sent = await dataService.sendMessage(targetChatId, currentUser.id, textToSend, replyToId, mediaToSend, messageId, {
           forwardedFrom: forwardedFromToSend,
           ...(customMessageId && options.recoverRecordingReceipt === true ? { recoverRecordingReceipt: true } : {})
@@ -441,6 +453,9 @@ export function useChatActions({
         return messageId;
       } catch (error) {
         if (!isCurrentSession()) return false;
+        // A matching server INSERT is already a receipt. Do not retry a
+        // committed send, roll back its durable copy or retain its draft.
+        if (attempt.confirmed) return messageId;
         console.error('Send failed:', error);
         const isNetwork = isNetworkError(error);
         if (isNetwork && !options.requireConfirmation && dataService.isLive()) {
@@ -462,9 +477,11 @@ export function useChatActions({
         } : chat));
         if (!options.requireConfirmation) alert(`Не удалось отправить сообщение: ${error.message}`);
         return false;
+      } finally {
+        session.sends.delete(attempt);
       }
     })();
-  }, [chats, activeChatId, currentUser, isCurrentSession, setSharedKeysCache, setChats, enqueueOfflineMessage, e2eePrivateKeyRef, sharedKeysCacheRef]);
+  }, [chats, activeChatId, currentUser, session, isCurrentSession, setSharedKeysCache, setChats, enqueueOfflineMessage, e2eePrivateKeyRef, sharedKeysCacheRef]);
 
   const sendStoryReply = useCallback(async (story, text) => {
     const body = typeof text === 'string' ? text.trim() : '';
@@ -768,6 +785,7 @@ export function useChatActions({
   }, [currentUser, fetchChats, isCurrentSession]);
 
   return {
+    noteSendReceipt,
     markMessagesAsRead,
     createChat,
     joinChatByInvite,

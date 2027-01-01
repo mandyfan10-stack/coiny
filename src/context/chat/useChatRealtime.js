@@ -29,6 +29,7 @@ export function useChatRealtime({
   setChats,
   fetchChats,
   noteConfirmedDelete,
+  noteSendReceipt,
   watchConfirmedDelete,
   fetchStories,
   loadActiveChatMessages,
@@ -120,7 +121,9 @@ export function useChatRealtime({
         const msgChannel = supabase
           .channel('db-messages')
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async (payload) => {
+            if (disposed) return;
             const newMsg = payload.new;
+            noteSendReceipt?.(newMsg);
 
             const deletedSinceInsert = watchConfirmedDelete?.(newMsg.chat_id, newMsg.id);
             const isMe = newMsg.sender_id === currentUser.id;
@@ -496,6 +499,7 @@ export function useChatRealtime({
     fetchChats,
     fetchStories,
     noteConfirmedDelete,
+    noteSendReceipt,
     watchConfirmedDelete,
     loadActiveChatMessages,
     setSharedKeysCache,

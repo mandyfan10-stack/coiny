@@ -365,7 +365,8 @@ export default function CallOverlay() {
       setSelectedStreamId(newScreenShare.id);
       setIsVideoContain(true);
     } else if (selectedStreamId && !currentStreamIds.has(selectedStreamId)) {
-      setSelectedStreamId(streamTiles[0]?.id || null);
+      // The selected feed ended. Return to automatic focus, not a sticky self-pin.
+      setSelectedStreamId(null);
     }
     prevStreamsRef.current = currentStreamIds;
   }, [streamTiles, selectedStreamId]);
@@ -373,7 +374,11 @@ export default function CallOverlay() {
   // Active focused stream on spotlight stage
   const focusedTile = useMemo(() => {
     if (!streamTiles.length) return null;
-    return streamTiles.find((t) => t.id === selectedStreamId) || streamTiles[0];
+    // Tile order keeps the self preview first in the switcher, not on stage.
+    return streamTiles.find((t) => t.id === selectedStreamId)
+      || streamTiles.find((t) => t.isScreen)
+      || streamTiles.find((t) => !t.isLocal)
+      || streamTiles[0];
   }, [streamTiles, selectedStreamId]);
 
   // Find the active speaker for voice-only stage

@@ -195,3 +195,52 @@ test('successful native fullscreen keeps inline playback, a current rejection us
   await expect(page.getByRole('dialog', { name: 'Просмотр видео' })).toBeVisible();
   expect(await inline.evaluate(el => el.paused)).toBe(true);
 });
+
+test('inline recorded WebM shows a usable duration and scrubs without moving playback during metadata discovery', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, []);
+  // Silent 3fps VP8 generated with ffmpeg -f webm -live 1: a completed file
+  // with no duration header, as with browser recordings. Use the same blob:
+  // URL boundary as a resolved chat attachment, not a mocked media element.
+  await page.evaluate(async msg => {
+    const blob = await (await fetch('/tests/ui/assets/durationless-video.webm')).blob();
+    window.__messengerTest.replaceMessages('a', [{ ...msg, media: URL.createObjectURL(blob) }]);
+  }, message('webm', 'Видео'));
+  const player = page.locator('[data-message-id="webm"] .regular-video-wrapper');
+  const native = player.locator('video');
+  const seek = player.getByRole('slider');
+  // Engines report the last frame timestamp or include its display duration.
+  await expect(player.locator('.regular-video-time')).toHaveText(/^0:00 \/ 0:0[23]$/);
+  expect(await native.evaluate(el => [el.paused, el.currentTime])).toEqual([true, 0]);
+  await seek.click();
+  await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(0.9);
+  expect(await native.evaluate(el => el.currentTime)).toBeLessThan(1.7);
+  await player.getByRole('button', { name: 'Воспроизвести видео', exact: true }).click();
+  await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(1.7);
+});
+
+test('inline video disables seeking only while a remote duration is unknown and preserves the playhead', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, [message('clip', 'Видео', { media: fullscreenClip })]);
+  const player = page.locator('[data-message-id="clip"] .regular-video-wrapper');
+  const native = player.locator('video');
+  const seek = player.getByRole('slider');
+  await player.getByRole('button', { name: 'Воспроизвести видео', exact: true }).click();
+  await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(0.1);
+  await native.click(); // Pause at the user's position, rather than a synthetic seek.
+  await expect.poll(() => native.evaluate(el => el.paused)).toBe(true);
+  const position = await native.evaluate(el => {
+    // Simulate only the browser's duration transition, keeping real playback and controls.
+    Object.defineProperty(el, 'duration', { configurable: true, value: Infinity });
+    el.dispatchEvent(new Event('durationchange'));
+    return el.currentTime;
+  });
+  await expect(seek).toBeDisabled();
+  await expect(player.locator('.regular-video-time')).toContainText(' / –:––');
+  await native.evaluate(el => { delete el.duration; el.dispatchEvent(new Event('durationchange')); });
+  await expect(seek).toBeEnabled();
+  expect(await native.evaluate(el => el.currentTime)).toBeCloseTo(position, 2);
+  await seek.click();
+  await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(4);
+  expect(await native.evaluate(el => el.currentTime)).toBeLessThan(6);
+});

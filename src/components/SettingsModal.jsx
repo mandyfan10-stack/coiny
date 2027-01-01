@@ -12,6 +12,7 @@ import NotificationsTab from './settings/NotificationsTab';
 import StorageTab from './settings/StorageTab';
 import E2EETab from './settings/E2EETab';
 import SettingStatus from './settings/SettingStatus';
+import { readImageAsDataUrl } from '../utils/readImageAsDataUrl';
 import { uploadSanitizedPublicImage } from '../services/publicMediaService';
 import { personAvatarFallback } from '../context/chat/avatarFallback';
 import { buildInviteLink } from '../utils/inviteLink';
@@ -29,12 +30,6 @@ const SECTIONS = [
 ];
 const emptyStatus = { text: '', type: null };
 const errorStatus = (error) => ({ text: error?.message || 'Не удалось сохранить изменение. Попробуйте ещё раз.', type: 'error' });
-const readImage = (file) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(reader.result);
-  reader.onerror = () => reject(new Error('Не удалось прочитать изображение.'));
-  reader.readAsDataURL(file);
-});
 
 export default function SettingsModal() {
   const {
@@ -341,7 +336,7 @@ export default function SettingsModal() {
     try {
       const reference = isSupabaseConfigured
         ? (await uploadSanitizedPublicImage(file, field)).reference
-        : await readImage(file);
+        : await readImageAsDataUrl(file);
       const result = await updateProfile({ [field]: reference });
       if (result?.error) throw result.error;
       if (field === 'wallpaper') setWallpaper(reference);

@@ -1297,3 +1297,46 @@ test('floating video controls stay reachable after docking a voice call and narr
   await page.getByTitle('Завершить звонок', {exact:true}).click();
   await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
 });
+
+test('turning on self-view does not take the spotlight away from the other caller', async ({page, browserName}) => {
+  await openCallerOverlayCall(page);
+  const remoteClick = async name => page.getByRole('button', {name, exact:true}).evaluate(button => button.click());
+  const focus = () => page.locator('.discord-stage-video').evaluate(video => {
+    const caller = window.__callTransportTest.apis.A;
+    if (caller.remoteVideoStream && video.srcObject === caller.remoteVideoStream) {
+      return caller.callState.isRemoteScreenSharing ? 'remote-screen' : 'remote-camera';
+    }
+    return caller.localVideoStream && video.srcObject === caller.localVideoStream ? 'self' : 'none';
+  });
+  const stage = page.locator('.discord-stage-video');
+  await remoteClick('Camera B');
+  await expect(stage).toBeVisible();
+  await expect.poll(focus).toBe('remote-camera');
+  await page.getByTitle('Включить камеру', {exact:true}).click();
+  const self = page.getByTitle('Переключить на: Вы (Камера)', {exact:true});
+  await expect(self).toBeVisible();
+  await expect.poll(focus).toBe('remote-camera');
+  if (browserName === 'chromium') {
+    await connected(page);
+    const before = await snapshot(page);
+    await expect.poll(async () => (await snapshot(page)).peers.every((peer, i) =>
+      peer.videoIncoming > before.peers[i].videoIncoming && peer.videoOutgoing > before.peers[i].videoOutgoing)).toBe(true);
+    await advancing(page, before);
+  }
+
+  // A deliberate self-pin, unlike the default self preview, should survive
+  // the other camera being toggled. A new presentation still gets the stage.
+  await self.click();
+  await expect.poll(focus).toBe('self');
+  await remoteClick('Camera B');
+  await expect(page.locator('.discord-filmstrip-item')).toHaveCount(1);
+  await remoteClick('Camera B');
+  await expect(page.locator('.discord-filmstrip-item')).toHaveCount(2);
+  await expect.poll(focus).toBe('self');
+  await remoteClick('Screen B');
+  await expect.poll(focus).toBe('remote-screen');
+  await remoteClick('Screen B');
+  await expect.poll(focus).toBe('remote-camera');
+  await page.getByTitle('Завершить звонок', {exact:true}).click();
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+});
