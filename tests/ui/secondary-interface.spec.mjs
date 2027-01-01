@@ -367,3 +367,86 @@ test('a minimized dialing call stays minimized when answered; the next incoming 
   await page.keyboard.press('Escape');
   await expect(incoming).toHaveCount(0);
 });
+
+// Exercise the real info controls with a deterministic system clipboard boundary.
+async function openClipboardFixture(page) {
+ await page.addInitScript(() => {
+  const calls = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+   writeText: value => new Promise((resolve, reject) => calls.push({ value, resolve, reject }))
+  } });
+  // An actual denied write also takes the legacy browser fallback.
+  let fallbackCalls = 0;
+  document.execCommand = command => { if (command === 'copy') fallbackCalls++; return false; };
+  window.__copyFixture = { calls, fallbackCount: () => fallbackCalls };
+ });
+ await ready(page);
+ await page.evaluate(() => {
+  window.__interfaceTest.setChats(cs => cs.map(c =>
+   ['design','team'].includes(c.id) ? { ...c, username: c.id + '_public' } : c));
+  window.__interfaceTest.openInfo();
+ });
+ const info = page.locator('.chat-info.open');
+ await expect(info.getByText('@design_public', { exact: true })).toBeVisible();
+ return {
+  info, quick: info.locator('.quick-action-item[title="Скопировать ссылку"]'),
+  invite: info.locator('.info-copy-pill-btn[title="Скопировать ссылку"]'),
+  username: info.locator('button[title="Скопировать @username"]'),
+  result: (index, success) => page.evaluate(([i, ok]) => {
+   const c = window.__copyFixture.calls[i];
+   if (ok) c.resolve(); else c.reject(new Error('Fixture clipboard denied'));
+   return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }, [index, success])
+ };
+}
+
+test('chat info copy reports denied writes and a retry copies the requested value', async ({page, hasTouch}) => {
+ const { info, quick, invite, username, result } = await openClipboardFixture(page);
+ if (hasTouch) await quick.tap();
+ else {
+  await quick.focus(); await expect(quick).toBeFocused(); await quick.press('Enter');
+ }
+ await expect.poll(() => page.evaluate(() => window.__copyFixture.calls[0]?.value)).toMatch(/\?invite=design_public$/);
+ await result(0, false);
+ await expect.poll(() => page.evaluate(() => window.__copyFixture.fallbackCount())).toBe(1);
+ expect(await quick.textContent()).not.toContain('Скопировано');
+ if (!hasTouch) await expect(quick).toBeFocused();
+ await expect(info.getByRole('alert')).toContainText('Не удалось скопировать ссылку');
+ await invite.click(); await result(1, true);
+ await expect(quick).toContainText('Скопировано');
+ await expect(info.getByRole('alert')).toHaveCount(0);
+ await username.click();
+ await expect.poll(() => page.evaluate(() => window.__copyFixture.calls[2]?.value)).toBe('@design_public');
+ await result(2, false);
+ await expect(info.getByRole('alert')).toContainText('Не удалось скопировать имя пользователя');
+ await expect(username).not.toHaveClass(/copied/);
+ await username.click(); await result(3, true);
+ await expect(username).toHaveClass(/copied/);
+ await expect(info.getByRole('alert')).toHaveCount(0);
+ // A rename and a later rename back is not another completed copy.
+ for (const name of ['design_changed', 'design_public']) {
+  await page.evaluate(name => window.__interfaceTest.setChats(cs => cs.map(c =>
+   c.id === 'design' ? { ...c, username: name } : c)), name);
+  await expect(info.getByText('@' + name, { exact: true })).toBeVisible();
+  expect(await username.getAttribute('class')).not.toContain('copied');
+ }
+});
+
+test('chat info copy feedback belongs to the newest attempt and current panel visit', async ({page}) => {
+ const { info, quick, invite, username, result } = await openClipboardFixture(page);
+ await invite.click(); await username.click();
+ await page.evaluate(() => window.__interfaceTest.select('team'));
+ await expect(info.getByText('@team_public', { exact: true })).toBeVisible();
+ await page.evaluate(() => window.__interfaceTest.select('design'));
+ await expect(info.getByText('@design_public', { exact: true })).toBeVisible();
+ await result(0, true); await result(1, true);
+ expect(await invite.getAttribute('class')).not.toContain('copied'); expect(await username.getAttribute('class')).not.toContain('copied');
+ await invite.click(); await quick.click();
+ await result(3, true); await expect(invite).toHaveClass(/copied/);
+ await result(2, false);
+ expect(await page.evaluate(() => window.__copyFixture.fallbackCount())).toBe(0);
+ await expect(quick).toContainText('Скопировано'); await expect(info.getByRole('alert')).toHaveCount(0);
+ await info.getByRole('button', { name:'Закрыть информацию' }).click();
+ await page.evaluate(() => window.__interfaceTest.openInfo());
+ await expect(info).toBeVisible(); await expect(invite).not.toHaveClass(/copied/);
+});

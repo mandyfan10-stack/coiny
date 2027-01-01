@@ -244,3 +244,22 @@ test('inline video disables seeking only while a remote duration is unknown and 
   await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(4);
   expect(await native.evaluate(el => el.currentTime)).toBeLessThan(6);
 });
+
+test('a completed 12-second local WebM can scrub into its last quarter before playing', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await loadMessages(page, []);
+  await page.evaluate(async msg => {
+    // Silent VP8, 3 fps, ffmpeg WebM live muxer; real duration is 12 seconds.
+    const blob = await (await fetch('/tests/ui/assets/durationless-video-12s.webm')).blob();
+    window.__messengerTest.replaceMessages('a', [{ ...msg, media: URL.createObjectURL(blob) }]);
+  }, message('long-webm', 'Видео'));
+  const player = page.locator('[data-message-id="long-webm"] .regular-video-wrapper');
+  const native = player.locator('video');
+  await expect(player.locator('.regular-video-time')).toHaveText(/^0:00 \/ 0:(11|12)$/);
+  expect(await native.evaluate(el => [el.paused, el.currentTime])).toEqual([true, 0]);
+  const seek = player.getByRole('slider');
+  await seek.focus();
+  await seek.press('End');
+  await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(10.5);
+  expect(await native.evaluate(el => el.currentTime)).toBeLessThan(12.05);
+});

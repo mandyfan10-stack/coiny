@@ -50,6 +50,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   const reply = (code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+  if (url.pathname === '/Coiny/probe-fixture') return reply(200, 'text/html', '<!doctype html><title>Probe fixture</title>');
   if (unavailable && url.pathname.startsWith('/Coiny/')) return reply(unavailable, 'text/plain', 'Synthetic upstream response');
   if (url.pathname === '/health' || url.search || url.pathname === '/Coiny/private-message' || url.pathname === '/Coiny/media/photo') return reply(200, 'text/plain', 'synthetic-only');
   if (!url.pathname.startsWith('/Coiny/') || rel.split('/').includes('..')) return reply(404, 'text/plain', '');
@@ -95,6 +96,45 @@ try {
   await main.evaluate(() => Promise.all(['private-message','media/photo','?code=synthetic'].map(path => fetch(path))));
   const entries = await main.evaluate(async key => (await (await caches.open(key)).keys()).map(x=>new URL(x.url).pathname), keysA[0]);
   assert.ok(entries.length > 3 && entries.every(path => /^\/Coiny\/(assets\/[\w.-]+\.(?:css|js)|assets\/logo-[\w-]+\.png|coiny-shell-[0-9a-f]{64}\.html)$/.test(path)));
+  // The actual worker enumerates real WindowClients and probes their real ports.
+  // Model only the OS click and the user-activation-gated final openWindow handoff.
+  const closingTab = await tab(), delayedTab = await tab();
+  for (const [page, match] of [[closingTab, true], [delayedTab, false]]) {
+    await page.goto(start + 'probe-fixture');
+    await page.evaluate(match => {
+      navigator.serviceWorker.addEventListener('message', event => {
+        if (event.data?.type !== 'coiny:notification-probe') return;
+        window.__probeSeen = true;
+        if (match) event.ports[0].postMessage({ accepted: true });
+        else window.__replyToProbe = () => event.ports[0].postMessage({ accepted: false });
+      });
+    }, match);
+  }
+  const probeWorker = context.serviceWorkers().find(w => w.url() === start + 'sw.js');
+  const pendingClick = probeWorker.evaluate(async () => {
+    let pending, destination;
+    Object.defineProperty(self.clients, 'openWindow', { configurable: true, value: async url => { destination = url; return null; } });
+    try {
+      const event = new Event('notificationclick');
+      Object.assign(event, {
+        notification: { data: { ownerId: 'race-owner', chatId: 'race-chat' }, close() {} },
+        waitUntil(work) { pending = work; }
+      });
+      self.dispatchEvent(event);
+      await pending;
+      return destination;
+    } finally { delete self.clients.openWindow; }
+  });
+  // Attach the rejection observer immediately if a click is lost on an expired client.
+  const clickResult = pendingClick.then(destination => ({ destination }), error => ({ error: String(error) }));
+  await Promise.all([closingTab.waitForFunction(() => window.__probeSeen), delayedTab.waitForFunction(() => !!window.__replyToProbe)]);
+  await closingTab.close();
+  await delayedTab.evaluate(() => window.__replyToProbe());
+  const recoveredClick = await clickResult;
+  assert.equal(recoveredClick.destination, start + '#/notification/race-owner/race-chat', recoveredClick.error);
+  await delayedTab.close();
+  console.log('PASS closing the recipient tab during probes preserves the notification destination');
+
   // A reachable gateway can return an HTTP error rather than drop the connection.
   const outage = await tab();
   holdNextStart = true;

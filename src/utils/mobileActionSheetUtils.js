@@ -124,9 +124,10 @@ export function getReplyPreviewText(msg) {
  * Multi-tier resilient clipboard copy engine with fallback for WebViews, Safari, and restricted iframes.
  *
  * @param {string} text - Text to copy
+ * @param {() => boolean} [allowFallback] - Whether a delayed fallback still belongs to the current copy request
  * @returns {Promise<boolean>} True if text was successfully written to clipboard
  */
-export async function copyTextToClipboard(text) {
+export async function copyTextToClipboard(text, allowFallback) {
   if (!text) return false;
 
   // Tier 1: Modern Asynchronous Clipboard API
@@ -139,6 +140,9 @@ export async function copyTextToClipboard(text) {
     /* fallback to Tier 2 */
   }
 
+  // A denied, superseded write must not overwrite a newer copy via the fallback.
+  if (allowFallback && !allowFallback()) return false;
+
   // Tier 2: document.execCommand('copy') with off-screen textarea
   try {
     if (typeof document !== 'undefined' && document.body) {
@@ -150,13 +154,18 @@ export async function copyTextToClipboard(text) {
       textarea.style.top = '-9999px';
       textarea.style.opacity = '0';
       textarea.style.pointerEvents = 'none';
+      const previousFocus = document.activeElement;
       document.body.appendChild(textarea);
-      textarea.focus();
-      textarea.select();
-      textarea.setSelectionRange(0, text.length);
-      const success = document.execCommand('copy');
-      document.body.removeChild(textarea);
-      if (success) return true;
+      try {
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, text.length);
+        return Boolean(document.execCommand('copy'));
+      } finally {
+        const restoreFocus = document.activeElement === textarea && previousFocus?.isConnected;
+        document.body.removeChild(textarea);
+        if (restoreFocus) previousFocus.focus({ preventScroll: true });
+      }
     }
   } catch {
     /* ignore fallback errors */

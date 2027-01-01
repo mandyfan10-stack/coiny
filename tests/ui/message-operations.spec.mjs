@@ -1380,3 +1380,32 @@ for (const mode of ['send', 'edit']) {
   await expect(page.locator('[data-message-id]').filter({hasText:'日本'})).toHaveCount(1);
  });
 }
+
+test('late forward delivery does not dismiss a new forwarding dialog on a return visit', async ({page}) => {
+ await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+ await open(page);
+ const dialog = page.getByRole('dialog',{name:'Переслать сообщения'});
+ await action(page, 'one', 'Переслать');
+ await dialog.getByRole('option',{name:'Друзья'}).click();
+ await page.evaluate(() => { window.__messageOperations.holdSend = true; });
+ await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
+ await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+ await select(page,'target'); await expect(dialog).toHaveCount(0);
+ await select(page,'source'); await action(page,'two','Переслать');
+ const comment = dialog.getByLabel('Комментарий к пересылке');
+ await dialog.getByRole('option',{name:'Избранное'}).click();
+ await comment.fill('Новый комментарий');
+ await page.evaluate(() => { const ops = window.__messageOperations; ops.holdSend = false; ops.releaseSend(); });
+ // Verify the original delivery really completed before checking the newer UI.
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.chats.find(c => c.id === 'target').messages.map(m => [m.text,m.isOptimistic]))).toEqual([['Первое сообщение',false]]);
+ await expect(comment).toHaveValue('Новый комментарий');
+ await expect(comment).toBeFocused();
+ await expect(dialog.getByRole('option',{name:'Избранное'})).toHaveAttribute('aria-selected','true');
+ await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await select(page,'saved');
+ const rows = page.locator('[data-message-id]');
+ await expect(rows).toHaveCount(2);
+ await expect(rows.nth(0)).toContainText('Новый комментарий');
+ await expect(rows.nth(1)).toContainText('Сообщение Анны');
+});

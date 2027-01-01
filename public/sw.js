@@ -167,12 +167,19 @@ self.addEventListener('notificationclick', event => {
       return url.origin === scope.origin && url.pathname.startsWith(scope.pathname);
     });
     const matches = target ? await Promise.all(candidates.map(candidate => belongsToRecipient(candidate, target))) : [];
-    const client = target ? candidates[matches.findIndex(Boolean)] : candidates[0];
-    if (client) {
-      // Do not reload an active call or discard a composed message.
-      if (target) client.postMessage({ type: 'coiny:open-chat', target });
-      await client.focus();
-      return;
+    const recipients = target ? candidates.filter((_, i) => matches[i]) : candidates;
+    for (const client of recipients) {
+      try {
+        // Do not reload an active call or discard a composed message.
+        if (target) client.postMessage({ type: 'coiny:open-chat', target });
+        await client.focus();
+        return;
+      } catch (error) {
+        // Another window's probe or the focus itself may outlive this tab.
+        // Fall through only for a departed client; a live tab can reject
+        // focus for other reasons and must not also open a duplicate window.
+        if (await self.clients.get(client.id)) throw error;
+      }
     }
     if (target) {
       // Fragment routing keeps the HTTP request on the exact offline start page.

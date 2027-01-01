@@ -116,13 +116,13 @@ test('notification navigation requires the recipient account and an existing cha
   assert.equal(withoutNotificationTarget(url), 'https://example.com/coiny/?invite=keep#keep');
 });
 
-function worker(clients = []) {
+function worker(clients = [], liveClients = clients) {
   const handlers = new Map();
   const opened = [], shown = [];
   const self = {
     addEventListener: (name, handler) => handlers.set(name, handler),
     registration: { scope: 'https://example.com/coiny/', showNotification: async (title, options) => shown.push({ title, options }) },
-    clients: { matchAll: async () => clients, openWindow: async url => opened.push(url) }
+    clients: { matchAll: async () => clients, get: async id => liveClients.find(client => client.id === id), openWindow: async url => opened.push(url) }
   };
   class MessageChannel {
     constructor() {
@@ -163,6 +163,30 @@ test('a notification focuses the recipient tab instead of another signed-in acco
   const sw = worker(clients);
   await sw.dispatch('notificationclick', { notification: { data: target, close() {} } });
   assert.deepEqual(focused, ['alice']);
+  assert.deepEqual(sw.opened, []);
+});
+
+test('a departed recipient falls through to the next matching live tab, not another account', async () => {
+  const focused = [];
+  const clients = ['closed', 'other', 'stays'].map(id => ({
+    id, url: 'https://example.com/coiny/',
+    postMessage: (_data, ports) => { if (ports?.length) ports[0].postMessage({ accepted: id !== 'other' }); },
+    focus: async () => { if (id === 'closed') throw Error('departed'); focused.push(id); }
+  }));
+  const sw = worker(clients, clients.slice(1));
+  await sw.dispatch('notificationclick', { notification: { data: target, close() {} } });
+  assert.deepEqual(focused, ['stays']);
+  assert.deepEqual(sw.opened, []);
+});
+
+test('a still-open recipient rejecting focus does not spawn a second window', async () => {
+  let delivered = 0;
+  const sw = worker([{ id: 'existing', url: 'https://example.com/coiny/',
+    postMessage: (_data, ports) => { if (ports?.length) ports[0].postMessage({ accepted: true }); else delivered++; },
+    focus: async () => { throw Error('focus refused'); }
+  }]);
+  await assert.rejects(sw.dispatch('notificationclick', { notification: { data: target, close() {} } }), /focus refused/);
+  assert.equal(delivered, 1);
   assert.deepEqual(sw.opened, []);
 });
 

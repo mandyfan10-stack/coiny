@@ -102,6 +102,36 @@ for (const [side, actionTitle] of [['A', 'Завершить звонок'], ['B
   });
 }
 
+for (const action of ['caller hangs up', 'keyboard decline', 'another field is active']) {
+  test(`incoming call dismissal restores the interrupted field unless focus moved: ${action}`, async ({ page }) => {
+    await open(page, '?overlay=B');
+    await page.evaluate(() => {
+      for (const id of ['interrupted-draft', 'next-field']) {
+        const input = document.createElement('textarea');
+        input.id = id;
+        document.body.append(input);
+      }
+    });
+    const draft = page.locator('#interrupted-draft');
+    await draft.fill('draft');
+    // Remote invitation: starting it must not itself move the recipient's focus.
+    await page.getByRole('button', { name: 'Start A', exact: true }).evaluate(button => button.click());
+    const accept = page.getByTitle('Ответить на звонок', { exact: true });
+    await expect(accept).toBeFocused();
+    if (action === 'keyboard decline') {
+      await page.keyboard.press('Escape');
+    } else {
+      if (action === 'another field is active') await page.locator('#next-field').focus();
+      await page.getByRole('button', { name: 'End A', exact: true }).evaluate(button => button.click());
+    }
+    await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+    const target = action === 'another field is active' ? page.locator('#next-field') : draft;
+    await expect(target).toBeFocused();
+    await page.keyboard.type('!');
+    await expect(target).toHaveValue(action === 'another field is active' ? '!' : 'draft!');
+  });
+}
+
 test('accepting on one device stops ringing on the other and starts media negotiation', async ({ page }) => {
   await open(page, '?second=1');
   await page.getByRole('button', { name: 'Start A', exact: true }).click();

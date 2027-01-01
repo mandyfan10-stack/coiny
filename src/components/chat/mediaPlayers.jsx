@@ -4,6 +4,7 @@ import StickerMessage from '../StickerMessage';
 import useResolvedMedia from '../../hooks/useResolvedMedia';
 import useImageFallback from '../../hooks/useImageFallback';
 import { getGifImageSources } from '../../utils/gifImageSources';
+import { bindLocalRecordingSource } from '../../utils/localWebmPlayback';
 import { prepareFiniteMediaDuration } from '../../utils/mediaDuration';
 
 // A storage miss while offline is not a permanent failure. Retry only the
@@ -544,7 +545,8 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
       // A downloaded recording can be complete but have no duration header.
       // Seek a detached player only for already-local bytes; don't disturb
       // playback or issue a second network request for a remote/live source.
-      if (video.duration !== Infinity || attempted || !/^(?:blob|data):/i.test(videoUrl)) return;
+      if (video.duration !== Infinity || attempted || video.getAttribute('src') !== videoUrl ||
+          !/^(?:blob|data):/i.test(videoUrl)) return;
       attempted = true;
       probe = document.createElement('video');
       probe.preload = 'metadata';
@@ -564,6 +566,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
       onTimeUpdate();
     };
 
+    const releaseSource = bindLocalRecordingSource(video, videoUrl);
     syncDuration();
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', syncDuration);
@@ -574,6 +577,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
 
     return () => {
       fullscreenRequest.current = null;
+      releaseSource();
       releaseProbe();
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', syncDuration);
@@ -617,6 +621,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     event.stopPropagation();
     const video = videoRef.current;
     if (!video) return;
+    const requestedSrc = video.getAttribute('src');
     const request = {};
     fullscreenRequest.current = request;
     if (typeof video.requestFullscreen === 'function') {
@@ -628,7 +633,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
       }
     }
     if (!onOpen || fullscreenRequest.current !== request || videoRef.current !== video ||
-        video.getAttribute('src') !== videoUrl) return;
+        video.getAttribute('src') !== requestedSrc) return;
     // The fallback viewer owns a second player. Don't leave this one audible.
     video.pause();
     onOpen(videoUrl);
@@ -651,7 +656,6 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     >
       <video
         ref={videoRef}
-        src={videoUrl}
         className="regular-video-element"
         playsInline
         muted={isMuted}

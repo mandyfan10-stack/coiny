@@ -40,6 +40,35 @@ import { dataService } from '../services/dataLayer';
 
 import './ChatInfo.css';
 
+// The invite and the username are independent clipboard actions. A result only
+// describes the payload and panel visit that requested it, not a later attempt.
+function usePanelCopy(scope, value, clipboardOwner) {
+  const [feedback, setFeedback] = useState(null);
+  const target = useMemo(() => ({ scope, value }), [scope, value]);
+  const latest = useRef(null);
+  const timer = useRef(null);
+  useEffect(() => () => {
+    latest.current = null;
+    clearTimeout(timer.current);
+  }, [target]);
+
+  const copy = async () => {
+    if (!value) return;
+    const attempt = { target };
+    latest.current = clipboardOwner.current = attempt;
+    clearTimeout(timer.current);
+    setFeedback(null);
+    const isCurrent = () => latest.current === attempt && clipboardOwner.current === attempt;
+    const ok = await copyTextToClipboard(value, isCurrent);
+    if (!isCurrent()) return;
+    setFeedback({ ...attempt, status: ok ? 'copied' : 'error' });
+    if (ok) timer.current = setTimeout(() => {
+      if (latest.current === attempt) setFeedback(null);
+    }, 2000);
+  };
+  return [copy, feedback?.target === target ? feedback.status : null];
+}
+
 function MediaGridItem({ item, index, chatId, onOpenPreview }) {
   const sourceUrl = typeof item === 'object' && item?.url ? item.url : item;
   const isVideo = typeof item === 'object' ? Boolean(item.isVideo) : getMediaKindFromUrl(sourceUrl) === 'video';
@@ -144,10 +173,8 @@ export default function ChatInfo() {
   const { currentUser } = useAuth();
 
   const [activeTab, setActiveTab] = useState('media');
-  const [copiedLink, setCopiedLink] = useState(false);
   const [shareInviteLink, setShareInviteLink] = useState('');
   const [shareInviteError, setShareInviteError] = useState('');
-  const [copiedUsername, setCopiedUsername] = useState(false);
   const [preferenceRequest, setPreferenceRequest] = useState(null);
   const preferenceRequestRef = useRef(null);
   const [settingStates, setSettingStates] = useState(null);
@@ -318,22 +345,12 @@ export default function ChatInfo() {
     }
   };
 
-  const handleCopyShareLink = async () => {
-    // Legacy contract kept for compatibility: buildInviteLink(activeChat.username || activeChat.id)
-    let inviteLink = shareInviteLink;
-    if (!inviteLink && activeChat?.username) inviteLink = buildInviteLink(activeChat.username);
-    if (!inviteLink) return;
-    await copyTextToClipboard(inviteLink);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
-  };
-
-  const handleCopyUsername = async () => {
-    if (!activeChat?.username) return;
-    await copyTextToClipboard(`@${activeChat.username}`);
-    setCopiedUsername(true);
-    setTimeout(() => setCopiedUsername(false), 2000);
-  };
+  const copyLinkValue = shareInviteLink || (activeChat?.username ? buildInviteLink(activeChat.username) : '');
+  const clipboardOwner = useRef(null);
+  const [handleCopyShareLink, linkStatus] = usePanelCopy(panelScope.current, copyLinkValue, clipboardOwner);
+  const [handleCopyUsername, usernameStatus] = usePanelCopy(panelScope.current, activeChat?.username ? `@${activeChat.username}` : '', clipboardOwner);
+  const copiedLink = linkStatus === 'copied';
+  const copiedUsername = usernameStatus === 'copied';
 
   const handleAddMemberSubmit = async (e) => {
     e.preventDefault();
@@ -583,6 +600,7 @@ export default function ChatInfo() {
                   type="button"
                   className="quick-action-item"
                   title="Скопировать ссылку"
+                  disabled={!copyLinkValue}
                   onClick={handleCopyShareLink}
                 >
                   <div className="quick-action-icon-circle">
@@ -594,6 +612,7 @@ export default function ChatInfo() {
                 </button>
               </div>
             )}
+            {linkStatus === 'error' && <p className="info-status-hero" role="alert">Не удалось скопировать ссылку. Попробуйте ещё раз.</p>}
             {preferenceState?.error && <p className="info-status-hero" role="alert">{preferenceState.error}</p>}
           </div>
 
@@ -620,6 +639,7 @@ export default function ChatInfo() {
                   type="button"
                   className={`info-copy-pill-btn ${copiedUsername ? 'copied' : ''}`}
                   onClick={handleCopyUsername}
+                  aria-label={copiedUsername ? 'Имя пользователя скопировано' : 'Скопировать @username'}
                   title="Скопировать @username"
                 >
                   {copiedUsername ? <Check size={14} /> : <Copy size={14} />}
@@ -627,6 +647,7 @@ export default function ChatInfo() {
               </div>
             )}
 
+            {usernameStatus === 'error' && <p role="alert">Не удалось скопировать имя пользователя. Попробуйте ещё раз.</p>}
             {moderationState?.error && <p role="alert">{moderationState.error}</p>}
             {/* Invite Link for Group / Channel */}
             {isGroupOrChannel && (

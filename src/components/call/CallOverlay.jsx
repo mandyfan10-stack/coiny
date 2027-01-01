@@ -70,6 +70,7 @@ export default function CallOverlay() {
   const [elapsed, setElapsed] = useState(0);
   const [isVideoContain, setIsVideoContain] = useState(false);
   const callClockRef = useRef(null);
+  const interruptedFocus = useRef(null);
   const acceptBtnRef = useRef(null);
   const rejectBtnRef = useRef(null);
   const sizeToggleRef = useRef(null);
@@ -127,8 +128,28 @@ export default function CallOverlay() {
 
   // V6: focus Accept on incoming; light Tab trap between accept/reject.
   useEffect(() => {
-    if (callState.status !== 'incoming') return undefined;
-    acceptBtnRef.current?.focus?.();
+    const previous = interruptedFocus.current;
+    const sameCall = previous && previous.callId === callState.callId && previous.owner === currentUser?.id;
+    if (callState.status !== 'incoming') {
+      interruptedFocus.current = null;
+      // A missed/declined invitation ends the modal interruption. Do not steal
+      // focus from another field, a new account, or an answered call.
+      if (callState.status === 'ended' && sameCall && previous.field?.isConnected
+        && (document.activeElement === document.body || previous.buttons.includes(document.activeElement))) {
+        previous.field.focus({ preventScroll: true });
+      }
+      return undefined;
+    }
+    if (!sameCall) {
+      const field = document.activeElement;
+      interruptedFocus.current = {
+        field: field instanceof HTMLElement && field !== document.body && !containerRef.current?.contains(field) ? field : null,
+        callId: callState.callId,
+        owner: currentUser?.id,
+        buttons: [acceptBtnRef.current, rejectBtnRef.current]
+      };
+    }
+    acceptBtnRef.current?.focus?.({ preventScroll: true });
     const onTab = (e) => {
       if (e.key !== 'Tab') return;
       const accept = acceptBtnRef.current;
@@ -147,7 +168,7 @@ export default function CallOverlay() {
     };
     window.addEventListener('keydown', onTab);
     return () => window.removeEventListener('keydown', onTab);
-  }, [callState.status]);
+  }, [callState.status, callState.callId, currentUser?.id]);
 
   // The signed-in layout can disappear while ringing, without an ended state.
   useEffect(() => {

@@ -145,9 +145,11 @@ test('SettingsModal uses buildInviteLink and copyTextToClipboard', () => {
 });
 
 test('ChatInfo uses buildInviteLink and copyTextToClipboard', () => {
-  assert.match(chatInfoSource, /buildInviteLink\(activeChat\.username \|\| activeChat\.id\)/);
-  assert.match(chatInfoSource, /copyTextToClipboard\(inviteLink\)/);
-  assert.doesNotMatch(chatInfoSource, /const inviteLink = `https:\/\/mandyfan10-stack\.github\.io/);
+  assert.match(chatInfoSource, /shareInviteLink \|\| \(activeChat\?\.username \? buildInviteLink\(activeChat\.username\)/);
+  assert.match(chatInfoSource, /!isLive\) setShareInviteLink\(buildInviteLink\(inviteChatId\)\)/);
+  assert.match(chatInfoSource, /usePanelCopy\(panelScope\.current, copyLinkValue, clipboardOwner\)/);
+  assert.match(chatInfoSource, /await copyTextToClipboard\(value, isCurrent\)/);
+  assert.doesNotMatch(chatInfoSource, /https:\/\/mandyfan10-stack\.github\.io/);
 });
 
 test('App.jsx connects useInviteHandler and parses invite early', () => {
@@ -201,7 +203,7 @@ test('AuthScreen renders "Приглашение в чат" for UUID and "При
 test('ChatInfo displays invite link row for groups and channels with copy button', () => {
   assert.match(chatInfoSource, /\{isGroupOrChannel\s*&&/);
   assert.match(chatInfoSource, /Ссылка-приглашение/);
-  assert.match(chatInfoSource, /buildInviteLink\(activeChat\.username\s*\|\|\s*activeChat\.id\)/);
+  assert.match(chatInfoSource, /onClick=\{handleCopyShareLink\}\s+disabled=\{!shareInviteLink\}/);
 });
 
 test('Migration 20260912120000_join_chat_by_invite.sql implements security definer function in private schema', () => {
