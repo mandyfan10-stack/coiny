@@ -30,6 +30,7 @@ export function useChatRealtime({
   fetchChats,
   noteConfirmedDelete,
   noteSendReceipt,
+  noteEditReceipt,
   watchConfirmedDelete,
   fetchStories,
   loadActiveChatMessages,
@@ -297,7 +298,9 @@ export function useChatRealtime({
             queueUnreadRefresh();
           })
           .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, async (payload) => {
+            if (disposed) return;
             const row = payload.new;
+            noteEditReceipt?.(row);
             const chat = chatsRef.current.find(item => item.id === row.chat_id);
             if (!chat) return;
             const existing = chat.messages.find(message => message.id === row.id);
@@ -500,6 +503,7 @@ export function useChatRealtime({
     fetchStories,
     noteConfirmedDelete,
     noteSendReceipt,
+    noteEditReceipt,
     watchConfirmedDelete,
     loadActiveChatMessages,
     setSharedKeysCache,

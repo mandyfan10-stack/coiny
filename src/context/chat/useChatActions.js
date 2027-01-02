@@ -24,7 +24,7 @@ import {
 import { playSound } from '../../utils/sounds';
 import { createOfflineQueueItem, isNetworkError } from '../../services/offlineQueueCore.js';
 import { resolveSharedKey } from './decryptHelpers';
-import { canEditMessage, preferMessageBody } from '../../utils/messageContent.ts';
+import { canEditMessage, hasNewerMessageRevision, preferMessageBody } from '../../utils/messageContent.ts';
 import { prepareForwardMedia } from '../../services/forwardMedia';
 import { isSavedMessagesChat, requiresPersonalE2EE } from '../../utils/savedMessages';
 import { canMarkVisibleChat, isUnreadIncoming, sameViewerUnreadState } from '../../utils/chatReadState.js';
@@ -41,6 +41,7 @@ export function useChatActions({
   setActiveChatId,
   fetchChats,
   noteConfirmedDelete,
+  watchConfirmedDelete,
   enqueueOfflineMessage,
   e2eePrivateKeyRef,
   sharedKeysCacheRef,
@@ -49,7 +50,7 @@ export function useChatActions({
   // A logout invalidates old operations even when the same account signs in again.
   const sessionRef = useRef(null);
   if (!sessionRef.current || sessionRef.current.userId !== currentUser?.id) {
-    sessionRef.current = { userId: currentUser?.id, sends: new Set() };
+    sessionRef.current = { userId: currentUser?.id, sends: new Set(), edits: new Set() };
   }
   const session = sessionRef.current;
   const isCurrentSession = useCallback(() => sessionRef.current === session, [session]);
@@ -59,6 +60,18 @@ export function useChatActions({
     if (!isCurrentSession() || !row?.id || row.sender_id !== session.userId) return;
     for (const attempt of session.sends) {
       if (attempt.id === row.id && attempt.chatId === row.chat_id) attempt.confirmed = true;
+    }
+  }, [session, isCurrentSession]);
+  // An UPDATE may prove the desired revision even when the HTTP response is
+  // lost. Compare the exact wire body (including opaque encrypted text) and
+  // track subsequent edits, without retaining any completed requests.
+  const noteEditReceipt = useCallback((row) => {
+    if (!isCurrentSession() || !row?.edited_at || row.sender_id !== session.userId) return;
+    for (const edit of session.edits) {
+      if (edit.id !== row.id || edit.chatId !== row.chat_id ||
+          !hasNewerMessageRevision({ editedAt: row.edited_at }, edit)) continue;
+      edit.editedAt = row.edited_at;
+      edit.matches = row.text === edit.wireText;
     }
   }, [session, isCurrentSession]);
   const lastReadRequestRef = useRef(new Map());
@@ -527,7 +540,19 @@ export function useChatActions({
       wireText = `e2ee:aes-gcm:${encrypted.ciphertext}:${encrypted.iv}`;
     }
     if (!isCurrentSession()) throw new Error('Аккаунт изменился.');
-    const edited = await dataService.editMessage(message.id, wireText, message.editedAt || null);
+    const edit = { id: message.id, chatId, wireText, editedAt: message.editedAt || null, matches: false };
+    const wasDeleted = watchConfirmedDelete?.(chatId, message.id);
+    session.edits.add(edit);
+    let edited;
+    try {
+      edited = await dataService.editMessage(message.id, wireText, edit.editedAt);
+    } catch (error) {
+      if (!isCurrentSession()) return false;
+      if (!isNetworkError(error, { allowOfflineHint: false }) || !edit.matches || wasDeleted?.()) throw error;
+      edited = { edited_at: edit.editedAt };
+    } finally {
+      session.edits.delete(edit);
+    }
     if (!isCurrentSession()) return false;
     const fields = { text, editedAt: edited.edited_at };
     void cacheConfirmedEdit(chatId, currentUser.id, message.id, fields);
@@ -537,7 +562,7 @@ export function useChatActions({
         return preferMessageBody(old, { ...old, ...fields });
       }) } : item));
     return true;
-  }, [currentUser, isCurrentSession, chats, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
+  }, [currentUser, session, isCurrentSession, chats, setChats, watchConfirmedDelete, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache]);
 
   const forwardMessages = useCallback(async (sourceChatId, targetChatId, messages, comment = '', onSent = () => {}) => {
     if (!currentUser || !navigator.onLine) throw new Error('Для пересылки подключитесь к интернету.');
@@ -786,6 +811,7 @@ export function useChatActions({
 
   return {
     noteSendReceipt,
+    noteEditReceipt,
     markMessagesAsRead,
     createChat,
     joinChatByInvite,

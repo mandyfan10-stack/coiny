@@ -14,6 +14,8 @@ import { useChatUiState } from '../../src/context/chat/useChatUiState';
 import { createDeletionJournal } from '../../src/utils/messageDeletionJournal.js';
 import { useChatRealtime } from '../../src/context/chat/useChatRealtime';
 import { dataService } from '../../src/services/dataLayer';
+import { createMessageService } from '../../src/services/messageService';
+import { PostgrestClient } from '@supabase/postgrest-js';
 import { supabase } from '../../src/supabaseClient';
 import { renderAvatar } from '../../src/context/chat/renderAvatar';
 const self = { id: 'self', name: 'Алексей' };
@@ -31,6 +33,11 @@ const initial = () => JSON.parse(localStorage.getItem('operations-messages') || 
 ];
 const control = { requests: [], acknowledged: 0, failSend: false, failEdit: false };
 window.__messageOperations = control;
+// Real edit RPC + SDK error serialization against a local, intercepted service.
+control.useEditTransport = () => {
+ const client = new PostgrestClient(location.origin + '/fixture-edit-api');
+ dataService.editMessage = createMessageService({client, configured:true}).editMessage;
+};
 dataService.isLive = () => Boolean(control.realtimeEnabled || liveOutbox);
 if (liveOutbox) {
  // Opening ChatArea can acknowledge its initial visible messages immediately.
@@ -106,11 +113,12 @@ function Harness() {
  const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, watchConfirmedDelete: deletions.watch, noteConfirmedDelete: deletions.confirm, chats, setChats,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  const actions = useChatActions({ currentUser: user, chats, setChats, activeChatId: ui.activeChatId,
+  noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
   setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: liveOutbox ? outbox.enqueueOfflineMessage : async (item) => { setQueue((previous) => [...previous, item]); return true; },
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  useChatRealtime({ currentUser: realtimeEnabled ? user : null, chats, realtimeChatIds: 'source', setChats,
   noteConfirmedDelete: deletions.confirm, watchConfirmedDelete: deletions.watch,
-  noteSendReceipt: actions.noteSendReceipt, fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
+  noteEditReceipt: actions.noteEditReceipt, noteSendReceipt: actions.noteSendReceipt, fetchChats: noop, fetchStories: noop, loadActiveChatMessages: noop, markMessagesAsRead: noop, setSharedKeysCache: noop,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, activeChatIdRef: activeId, setActiveChatId,
   setOnlineUsers: setOnline, setTypingStatuses: setTyping, typingChannelRef: typingChannel, typingTimeoutsRef: typingTimeouts });
  React.useEffect(() => { setActiveChatId('source'); }, [setActiveChatId]);

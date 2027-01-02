@@ -263,3 +263,83 @@ test('a completed 12-second local WebM can scrub into its last quarter before pl
   await expect.poll(() => native.evaluate(el => el.currentTime)).toBeGreaterThan(10.5);
   expect(await native.evaluate(el => el.currentTime)).toBeLessThan(12.05);
 });
+
+// Generated from ffmpeg color + anullsrc (12 s of black video and silence). Only the browser's
+// fullscreen denial is simulated: both inline and dialog are real media elements.
+for (const playing of [false, true]) {
+  test('fallback viewer preserves position, mute and ' + (playing ? 'playing' : 'paused') + ' state', async ({ page }) => {
+    await page.routeWebSocket(/.*/, () => {});
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+    await loadMessages(page, [message('clip', 'Видео', { media: '/tests/ui/assets/silent-video-handoff.mp4' })]);
+    const bubble = page.locator('[data-message-id="clip"]');
+    const inline = bubble.locator('video');
+    await expect.poll(() => inline.evaluate(el => el.readyState)).toBeGreaterThanOrEqual(2);
+    await bubble.locator('[title="Выключить звук"]').click();
+    await inline.evaluate(el => {
+      el.requestFullscreen = () => Promise.reject(new TypeError('Embedded viewer'));
+      el.playbackRate = .5;
+    });
+    await bubble.getByRole('slider').click(); // middle of the seek bar
+    await expect.poll(() => inline.evaluate(el => !el.seeking && el.currentTime > 5)).toBe(true);
+    await bubble.getByRole('button', { name: 'Воспроизвести видео', exact: true }).click();
+    await expect.poll(() => inline.evaluate(el => !el.paused)).toBe(true);
+    if (!playing) {
+      await bubble.locator('[title="Пауза"]').click();
+      await expect.poll(() => inline.evaluate(el => el.paused)).toBe(true);
+    }
+    await expect.poll(() => inline.evaluate(el => el.muted)).toBe(true);
+    await bubble.locator('[title="Во весь экран"]').click();
+    const modal = page.getByRole('dialog', { name: 'Просмотр видео' }).locator('video');
+    await expect.poll(() => modal.evaluate(el => el.controls && !el.seeking)).toBe(true);
+    const inlineAt = await inline.evaluate(el => el.currentTime);
+    await expect.poll(() => modal.evaluate(el => ({
+      keptTime: el.currentTime >= el.duration * .4, muted: el.muted, playing: !el.paused, rate: el.playbackRate
+    }))).toEqual({ keptTime: true, muted: true, playing, rate: .5 });
+    if (playing) await expect.poll(() => modal.evaluate(el => el.currentTime)).toBeGreaterThan(inlineAt + .1);
+    else expect(await modal.evaluate(el => el.currentTime)).toBeCloseTo(inlineAt, 1);
+    expect(await inline.evaluate(el => el.paused)).toBe(true);
+    // Browser-native controls own the expanded player. Simulate their native
+    // element settings, then dismiss through the actual close action.
+    await modal.evaluate(async el => {
+      el.pause();
+      el.muted = false;
+      el.playbackRate = 1.25;
+      await new Promise(resolve => {
+        el.addEventListener('seeked', resolve, { once: true });
+        el.currentTime = 9;
+      });
+    });
+    await page.getByRole('button', { name: 'Закрыть просмотр' }).click();
+    await expect(modal).toHaveCount(0);
+    await expect.poll(() => inline.evaluate(el => [Math.round(el.currentTime), el.muted, el.playbackRate, el.paused]))
+      .toEqual([9, false, 1.25, true]);
+    await expect(bubble.locator('[title="Выключить звук"]')).toBeVisible();
+  });
+}
+
+test('fallback viewer keeps the complete local recording timeline on entry and Escape', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await loadMessages(page, []);
+  await page.evaluate(async msg => {
+    const blob = await (await fetch('/tests/ui/assets/durationless-video-12s.webm')).blob();
+    window.__messengerTest.replaceMessages('a', [{ ...msg, media: URL.createObjectURL(blob) }]);
+  }, message('recorded', 'Видео'));
+  const player = page.locator('[data-message-id="recorded"]');
+  const inline = player.locator('video');
+  await expect.poll(() => inline.evaluate(el => el.duration)).toBeGreaterThan(10);
+  const seek = (player, position) => player.evaluate((el, t) => new Promise(resolve => {
+    el.addEventListener('seeked', resolve, { once: true });
+    el.currentTime = t;
+  }), position);
+  await inline.evaluate(el => { el.requestFullscreen = undefined; });
+  await seek(inline, 9);
+  await player.locator('[title="Во весь экран"]').click();
+  const expanded = page.getByRole('dialog', { name: 'Просмотр видео' }).locator('video');
+  await expect.poll(() => expanded.evaluate(el => el.controls && !el.seeking && el.paused && el.currentTime > 8.7)).toBe(true);
+  await expect.poll(() => expanded.evaluate(el => el.duration)).toBeGreaterThan(10);
+  await seek(expanded, 10);
+  await page.keyboard.press('Escape');
+  await expect(expanded).toHaveCount(0);
+  await expect.poll(() => inline.evaluate(el => el.paused && el.currentTime > 9.7)).toBe(true);
+});

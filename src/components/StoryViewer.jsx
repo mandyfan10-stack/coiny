@@ -554,6 +554,12 @@ export default function StoryViewer() {
                   placeholder={replySentFeedback ? 'Ответ отправлен!' : 'Ответить на историю...'}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Confirming an IME candidate must not implicitly send this private reply.
+                    if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
+                      e.preventDefault();
+                    }
+                  }}
                   disabled={replySentFeedback}
                   readOnly={replySending}
                   aria-label="Ответить на историю"

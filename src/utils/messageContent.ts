@@ -25,7 +25,7 @@ function revisionTime(value?: string | null): number {
   return new Date(value).getTime() * 1000 + Number(fraction.padEnd(6, '0').slice(3, 6));
 }
 
-export function hasNewerMessageRevision(candidate: ChatMessage, current: ChatMessage): boolean {
+export function hasNewerMessageRevision(candidate: Pick<ChatMessage, 'editedAt'>, current: Pick<ChatMessage, 'editedAt'>): boolean {
   return revisionTime(candidate.editedAt) > revisionTime(current.editedAt);
 }
 

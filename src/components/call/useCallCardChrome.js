@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+// A pointer inside a scrollable stage belongs to that stage. Keep the rest
+// of the floating card draggable, including an ordinary unscrolled avatar.
+function isCardDragTarget(target) {
+  if (target.closest('button, summary, .local-video-preview, .call-resize-handle, .group-call-stage-list')) return false;
+  const stage = target.closest('.call-voice-stage-container');
+  return !stage || stage.scrollHeight <= stage.clientHeight;
+}
+
 /**
  * Floating call card position, size, minimize bubble, and drag/resize handlers.
  */
@@ -106,7 +114,7 @@ export function useCallCardChrome(callStatus) {
   }, []);
 
   const handleCardMouseDown = useCallback((e) => {
-    if (e.target.closest('button') || e.target.closest('.local-video-preview') || e.target.closest('.call-resize-handle')) return;
+    if (!isCardDragTarget(e.target)) return;
     e.preventDefault();
     cardDragStart.current = { x: e.clientX, y: e.clientY };
     cardElementStart.current = e.currentTarget.getBoundingClientRect();
@@ -129,7 +137,7 @@ export function useCallCardChrome(callStatus) {
   }, []);
 
   const handleCardTouchStart = useCallback((e) => {
-    if (e.target.closest('button') || e.target.closest('.local-video-preview') || e.target.closest('.call-resize-handle')) return;
+    if (!isCardDragTarget(e.target)) return;
     const touch = e.touches[0];
     cardDragStart.current = { x: touch.clientX, y: touch.clientY };
     cardElementStart.current = e.currentTarget.getBoundingClientRect();

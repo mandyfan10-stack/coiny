@@ -159,7 +159,8 @@ export default function ChatArea() {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showMsgActionsId, setShowMsgActionsId] = useState(null);
   const [hoveredMessageId, setHoveredMessageId] = useState(null);
-  const [openedImageUrl, setOpenedImageUrl] = useState(null);
+  const [openedMedia, setOpenedMedia] = useState(null);
+  const openMessageMedia = useCallback((url, playback) => setOpenedMedia({ url, playback }), []);
   const emojiRef = useRef(null);
   const fileInputRef = useRef(null);
   const footerRef = useRef(null);
@@ -266,7 +267,7 @@ export default function ChatArea() {
     setOperationError('');
     setSelection(null);
     setForwarding(null);
-    setOpenedImageUrl(null);
+    setOpenedMedia(null);
 
   }, [activeChat?.id, currentUser?.id]);
 
@@ -286,15 +287,6 @@ export default function ChatArea() {
       return () => observer.disconnect();
     }
   }, [replyingTo, canPost]);
-
-  useEffect(() => {
-    if (!openedImageUrl) return undefined;
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setOpenedImageUrl(null);
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [openedImageUrl]);
 
   // Close menus when clicking outside them.
   useEffect(() => {
@@ -510,7 +502,7 @@ export default function ChatArea() {
               onForward: beginForward,
               onSelect: toggleSelection,
               selectionMode: isSelecting,
-              setOpenedImageUrl,
+              setOpenedImageUrl: openMessageMedia,
               deleteMessage: handleDelete,
               toggleReaction,
               retrySendMessage,
@@ -536,8 +528,9 @@ export default function ChatArea() {
         </button>
       )}
 
-      {openedImageUrl && (
-        <ImageViewer imageUrl={openedImageUrl} onClose={() => setOpenedImageUrl(null)} />
+      {openedMedia && (
+        <ImageViewer imageUrl={openedMedia.url} initialPlayback={openedMedia.playback}
+          isVideo={openedMedia.playback ? true : undefined} onClose={() => setOpenedMedia(null)} />
       )}
 
       {(operationError || draftError) && <p role="alert" className="message-operation-error">{operationError || draftError}</p>}

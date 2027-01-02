@@ -1418,3 +1418,37 @@ test('Escape closes focused call quality details without hanging up an active ca
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('status-A')).toHaveText('ended');
 });
+
+test('voice diagnostics leave the floating microphone and hangup controls in reach', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 820, height: 680 });
+  await openCallerOverlayCall(page);
+  const card = page.locator('.call-card');
+  const summary = card.locator('.call-quality summary');
+  await summary.click();
+  await expect(card.locator('.call-quality')).toHaveAttribute('open', '');
+  const stage = card.locator('.call-voice-stage-container');
+  // Tablets also use the floating card. A swipe inside overflowing diagnostics
+  // must not be captured by the card drag handler and cancel native scrolling.
+  expect(await stage.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const box = await summary.boundingBox();
+  await touchOn(summary, 'touchstart', box.x + 12, box.y + 12);
+  expect(await touchOn(summary, 'touchmove', box.x + 12, box.y - 36)).toBe(false);
+  await touchOn(summary, 'touchend', box.x + 12, box.y - 36);
+  // Hit-test before clicking: Playwright can otherwise scroll a clipped
+  // ancestor on the user's behalf, concealing the inaccessible call controls.
+  const hangup = card.getByTitle('Завершить звонок', { exact: true });
+  const mic = card.getByTitle('Отключить микрофон', { exact: true });
+  for (const button of [mic, hangup]) {
+    await expect.poll(() => button.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
+  }
+  await mic.click();
+  const unmute = card.getByTitle('Включить микрофон', { exact: true });
+  await expect(unmute).toBeVisible();
+  await unmute.click();
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+  await hangup.click();
+  await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
+});

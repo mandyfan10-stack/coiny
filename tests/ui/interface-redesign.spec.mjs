@@ -159,3 +159,48 @@ for (const light of [false, true]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('expanded call quality keeps the dock reachable when switching compact and floating layouts', async ({ page }) => {
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(/^https?:/, route => {
+    const host = new URL(route.request().url()).hostname;
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(host) ? route.continue() : route.abort();
+  });
+  await page.setViewportSize({ width: 540, height: 575 });
+  await open(page, true);
+  await page.locator('[data-chat-id="anna"]').click();
+  await page.getByRole('button', { name: 'Информация', exact: true }).click();
+  await page.locator('aside.chat-info.open:not([inert])').getByTestId('start-call').click();
+  const card = page.locator('.call-card');
+  const quality = card.locator('.call-quality');
+  const stage = card.locator('.call-voice-stage-container');
+  const hangup = card.getByTitle('Завершить звонок', { exact: true });
+  const hit = button => button.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  });
+
+  await quality.locator('summary').click();
+  await expect(quality).toHaveAttribute('open', '');
+  await expect.poll(() => hit(hangup)).toBe(true);
+  await stage.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect.poll(() => stage.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 575, height: 490 });
+  await expect(card).toHaveClass(/is-compact/);
+  // Compact mode scrolls the card rather than just the voice stage.
+  await card.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect.poll(() => hit(hangup)).toBe(true);
+  await expect.poll(() => card.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 540, height: 575 });
+  await expect(card).not.toHaveClass(/is-compact/);
+  await expect(quality).toHaveAttribute('open', '');
+  const mic = card.getByTitle('Отключить микрофон', { exact: true });
+  await expect.poll(() => hit(mic)).toBe(true);
+  await expect.poll(() => hit(hangup)).toBe(true);
+  await mic.click();
+  await expect(card.getByTitle('Включить микрофон', { exact: true })).toBeVisible();
+  await hangup.click();
+  await expect(card).toHaveCount(0);
+});

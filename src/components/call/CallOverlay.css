@@ -862,6 +862,19 @@
   width: 100%;
 }
 
+/* The floating card has a fixed height. Long participant lists or expanded
+   network details must scroll inside the stage, not push the call dock out
+   of the card's clipped bounds. Compact screens already scroll the card. */
+.call-card:not(.is-compact) .call-voice-stage-container {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.call-card:not(.is-compact) .call-voice-stage-container > *,
+.call-card:not(.is-compact) .call-controls {
+  flex-shrink: 0;
+}
+
 .call-card button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 
 @media(prefers-reduced-motion: reduce) { .call-card, .call-overlay-wrapper { transition: none; }.wave-pulse, .wave-bar { animation: none; transition: none; }.call-minimized-bubble { animation: none; } }

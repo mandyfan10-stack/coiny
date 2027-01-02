@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { VoiceMessagePlayer } from './mediaPlayers';
+import { VoiceMessagePlayer, playKeepingMute } from './mediaPlayers';
 import { prepareFiniteMediaDuration } from '../../utils/mediaDuration';
+import { bindLocalRecordingSource } from '../../utils/localWebmPlayback';
 import { getMediaKindFromUrl } from '../../utils/mediaKindFromUrl';
 import IconButton from '../ui/IconButton';
 import './ImageViewer.css';
@@ -20,14 +21,25 @@ function viewerKind(url, isVideo) {
   return kind || 'image';
 }
 
-export default function ImageViewer({ imageUrl, isVideo: isVideoProp, onClose }) {
+export default function ImageViewer({ imageUrl, isVideo: isVideoProp, initialPlayback, onClose }) {
   const videoRef = useRef(null);
   const closeButtonRef = useRef(null);
   const viewerRef = useRef(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const [videoReady, setVideoReady] = useState(false);
   const [renderType, setRenderType] = useState(() => viewerKind(imageUrl, isVideoProp));
+  const localHandoff = Boolean(initialPlayback && imageUrl?.startsWith('blob:'));
+  // Only deliberate dismissal hands a position back. Navigation/unmount can
+  // discard this visit without seeking a detached or replacement player.
+  const closeViewer = event => {
+    event?.stopPropagation();
+    const video = videoRef.current;
+    if (videoReady && video && !video.error && Number.isFinite(video.currentTime)) {
+      initialPlayback?.returnFrom?.(video);
+    }
+    onClose();
+  };
+  onCloseRef.current = closeViewer;
 
   useEffect(() => {
     setRenderType(viewerKind(imageUrl, isVideoProp));
@@ -40,18 +52,31 @@ export default function ImageViewer({ imageUrl, isVideo: isVideoProp, onClose })
     const video = videoRef.current;
     if (!video) return undefined;
 
+    // Match the inline player's local timeline; a raw completed WebM may
+    // otherwise expose only its first cluster in this second element.
+    const releaseSource = localHandoff ? bindLocalRecordingSource(video, imageUrl) : null;
     const handleError = () => setVideoReady(true);
-    const cleanupDuration = prepareFiniteMediaDuration(video, () => {
+    const cleanupDuration = prepareFiniteMediaDuration(video, duration => {
+      // Only a handoff from the inline player has a playback snapshot.
+      // Independently opened gallery videos keep their ordinary autoplay.
+      if (initialPlayback) {
+        video.muted = initialPlayback.muted;
+        video.playbackRate = initialPlayback.rate;
+        if (Number.isFinite(initialPlayback.time)) {
+          video.currentTime = Math.min(duration, Math.max(0, initialPlayback.time));
+        }
+      }
       setVideoReady(true);
-      video.play().catch(() => {});
+      if (!initialPlayback || initialPlayback.playing) playKeepingMute(video).catch(() => {});
     });
 
     video.addEventListener('error', handleError);
     return () => {
       cleanupDuration();
+      releaseSource?.();
       video.removeEventListener('error', handleError);
     };
-  }, [imageUrl, renderType]);
+  }, [imageUrl, renderType, initialPlayback, localHandoff]);
 
   // If it's a blob: URL and we aren't sure, inspect the blob type via fetch
   useEffect(() => {
@@ -109,7 +134,7 @@ export default function ImageViewer({ imageUrl, isVideo: isVideoProp, onClose })
       role="dialog"
       aria-modal="true"
       aria-label={renderType === 'audio' ? 'Аудио' : renderType === 'video' ? 'Просмотр видео' : 'Просмотр изображения'}
-      onClick={onClose}
+      onClick={closeViewer}
     >
       {/* Guards let the browser traverse native video/audio controls normally. */}
       <span className="chat-image-viewer-focus-guard" tabIndex={0} data-focus-guard aria-hidden="true"
@@ -117,7 +142,7 @@ export default function ImageViewer({ imageUrl, isVideo: isVideoProp, onClose })
       <IconButton
         ref={closeButtonRef}
         className="chat-image-viewer-close"
-        onClick={onClose}
+        onClick={closeViewer}
         label="Закрыть просмотр"
       >
         <X size={26} />
@@ -132,7 +157,8 @@ export default function ImageViewer({ imageUrl, isVideo: isVideoProp, onClose })
       ) : renderType === 'video' ? (
         <video
           ref={videoRef}
-          src={imageUrl}
+          src={localHandoff ? undefined : imageUrl}
+          muted={initialPlayback?.muted}
           controls={videoReady}
           preload="metadata"
           playsInline

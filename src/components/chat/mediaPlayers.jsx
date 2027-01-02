@@ -530,6 +530,15 @@ function VideoMessagePlayer({ videoUrl }) {
   );
 }
 
+// WebKit can synchronously unmute when play() reapplies a non-default
+// playback rate. Keep a user's mute, without overriding a muted autoplay policy.
+function playKeepingMute(video) {
+  const muted = video.muted;
+  const started = video.play();
+  if (muted && !video.muted) video.muted = true;
+  return started;
+}
+
 function RegularVideoPlayer({ videoUrl, onOpen }) {
   const videoRef = useRef(null);
   const fullscreenRequest = useRef(null);
@@ -616,7 +625,7 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     if (!video) return;
     if (video.paused) {
       if (video.ended) video.currentTime = 0;
-      video.play().catch(() => {});
+      playKeepingMute(video).catch(() => {});
     } else {
       video.pause();
     }
@@ -657,8 +666,21 @@ function RegularVideoPlayer({ videoUrl, onOpen }) {
     if (!onOpen || fullscreenRequest.current !== request || videoRef.current !== video ||
         video.getAttribute('src') !== requestedSrc) return;
     // The fallback viewer owns a second player. Don't leave this one audible.
+    const playback = {
+      time: video.currentTime, muted: video.muted, rate: video.playbackRate, playing: !video.paused && !video.ended,
+      returnFrom(viewer) {
+        if (fullscreenRequest.current !== request || videoRef.current !== video || !video.paused ||
+            video.getAttribute('src') !== requestedSrc || !Number.isFinite(video.duration)) return;
+        // Closing the viewer is not a request for background playback.
+        video.currentTime = Math.max(0, Math.min(viewer.currentTime, video.duration));
+        video.playbackRate = viewer.playbackRate;
+        video.muted = viewer.muted;
+        setIsMuted(video.muted);
+        setCurrentTime(video.currentTime);
+      },
+    };
     video.pause();
-    onOpen(videoUrl);
+    onOpen(videoUrl, playback);
   };
 
   const formatVideoTime = (secs) => {
@@ -755,5 +777,6 @@ export {
   DecryptedSticker,
   VoiceMessagePlayer,
   VideoMessagePlayer,
-  RegularVideoPlayer
+  RegularVideoPlayer,
+  playKeepingMute
 };

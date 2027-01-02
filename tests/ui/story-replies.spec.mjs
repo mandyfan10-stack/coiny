@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 test.beforeEach(async ({ page }) => { await page.routeWebSocket(/.*/, () => {}); });
-const fixture = '/tests/ui/message-operations-fixture.html';
+async function openReplyFixture(page) {
+  await page.goto('/tests/ui/message-operations-fixture.html');
+  // load can fire before React's first commit exposes the synthetic story controls.
+  await page.waitForFunction(() => typeof window.__messageOperations?.openStory === 'function');
+}
 
 for (const existing of [true, false]) {
   test(`real AuthProvider and ChatProvider send an encrypted story reply via ${existing ? 'an existing' : 'a new'} personal chat`, async ({ page }) => {
@@ -45,7 +49,7 @@ for (const existing of [true, false]) {
 
 for (const existing of [true, false]) {
   test(`story reply reaches its author with ${existing ? 'an existing' : 'a newly created'} personal chat while another group is active`, async ({ page }) => {
-    await page.goto(fixture);
+    await openReplyFixture(page);
     const composer = page.getByRole('textbox', { name: 'Сообщение', exact: true });
     await composer.fill('Черновик группы');
     await page.evaluate(existing => window.__messageOperations.openStory(existing), existing);
@@ -69,7 +73,7 @@ for (const existing of [true, false]) {
 }
 
 test('story reply retains text on failure and retries without a false success', async ({ page }) => {
-  await page.goto(fixture);
+  await openReplyFixture(page);
   await page.evaluate(async () => { await window.__messageOperations.openStory(); window.__messageOperations.failSend = true; });
   const reply = page.getByRole('textbox', { name: 'Ответить на историю', exact: true });
   await reply.fill('Не потерять ответ'); await reply.press('Enter');
@@ -85,7 +89,7 @@ test('story reply retains text on failure and retries without a false success', 
 
 for (const offline of [true, false]) {
   test(`story reply needs server confirmation when ${offline ? 'already offline' : 'the request loses its connection'}`, async ({ page }) => {
-    await page.goto(fixture);
+    await openReplyFixture(page);
     await page.evaluate(async offline => {
       await window.__messageOperations.openStory();
       if (offline) Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
@@ -203,4 +207,45 @@ test('confirming IME text in a story caption does not publish the unfinished sto
   const own = await page.evaluate(() => JSON.parse(localStorage.getItem('tg-stories-mock'))
     .filter(row => ['にほ', '日本の写真'].includes(row.caption)).map(row => row.caption));
   expect(own).toEqual(['日本の写真']);
+});
+
+test('confirming an IME candidate does not send an unfinished private story reply', async ({ browserName, page, context }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])/, route => route.abort());
+  await openReplyFixture(page);
+  // No personal chat yet. A candidate confirmation must not even start creating one.
+  await page.evaluate(() => window.__messageOperations.openStory(false));
+  const reply = page.getByRole('textbox', { name: 'Ответить на историю', exact: true });
+  await reply.focus();
+  await reply.evaluate(input => {
+    window.__storyReplySubmits = 0;
+    input.form.addEventListener('submit', () => { window.__storyReplySubmits++; });
+  });
+  if (browserName === 'chromium') {
+    const ime = await context.newCDPSession(page);
+    try {
+      await ime.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 });
+      await reply.press('Enter');
+      expect(await page.evaluate(() => window.__storyReplySubmits)).toBe(0);
+      await ime.send('Input.insertText', { text: '日本' });
+      await expect(reply).toHaveValue('日本');
+    } finally { await ime.detach(); }
+  } else {
+    await reply.fill('にほ');
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      const canceled = await reply.evaluate((input, flags) => !input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', ...flags, bubbles: true, cancelable: true
+      })), flags);
+      expect(canceled).toBe(true);
+    }
+  }
+  const operations = () => page.evaluate(() => window.__messageOperations.requests
+    .filter(row => ['create', 'send'].includes(row.kind)).map(row => row.kind));
+  expect(await operations()).toEqual([]);
+  await reply.fill('日本の写真');
+  await reply.press('Enter');
+  await expect(page.getByPlaceholder('Ответ отправлен!')).toBeVisible();
+  expect(await operations()).toEqual(['create', 'send']);
+  expect(await page.evaluate(() => window.__messageOperations.chats
+    .find(chat => chat.id === 'story-private').messages.map(message => message.text)))
+    .toEqual(['Ответ на историю: 日本の写真']);
 });

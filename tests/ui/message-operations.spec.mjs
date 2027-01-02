@@ -1537,3 +1537,87 @@ test('outbox deletion revalidates a concurrent failure write and does not remove
  });
  expect(results).toEqual([null,'target']);
 });
+
+for (const outcome of ['confirmed','unrelated','same revision','superseded','hard rejection','offline rejection','deleted','another login']) {
+ test(`an edit with a missing HTTP reply respects the latest matching receipt: ${outcome}`, async ({page, baseURL}) => {
+  const origin = new URL(baseURL).origin;
+  await page.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  let heldRpc;
+  if (outcome === 'confirmed') {
+    await page.route('**/fixture-edit-api/messages?**', route => route.fulfill({
+      json:{text:'Исходная правка',edited_at:'2026-10-19T13:02:00.123455Z'}
+    }));
+    await page.route('**/fixture-edit-api/rpc/edit_message_text', route => { heldRpc = route; });
+  }
+  await open(page);
+  await page.evaluate(async outcome => {
+    const ops = window.__messageOperations;
+    const { dataService } = await import('/src/services/dataLayer.js');
+    dataService.markMessagesAsRead = async () => true;
+    dataService.fetchUnreadChatCounts = async () => new Map();
+    if (outcome === 'confirmed') ops.useEditTransport();
+    else dataService.editMessage = async (id, body, revision) => {
+      ops.editRequest = {id, body, revision};
+      await new Promise((_, reject) => { ops.rejectEdit = reject; });
+    };
+    ops.enableRealtime(null, false);
+  }, outcome);
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  const old = '2026-10-19T13:02:00.123455Z', match = '2026-10-19T13:02:00.123456Z';
+  await page.evaluate(old => window.__messageOperations.emit('messages','UPDATE',{
+    id:'one',chat_id:'source',sender_id:'self',text:'Исходная правка',edited_at:old,
+  }), old);
+  await expect(page.locator('[data-message-id="one"]')).toContainText('Исходная правка');
+  await input(page).fill('Черновик'); await action(page, 'one', 'Изменить');
+  await input(page).fill('Новая правка'); await input(page).press('Enter');
+  if (outcome === 'confirmed') {
+    await expect.poll(() => heldRpc?.request().postDataJSON()).toEqual({
+      p_message_id:'one', p_text:'Новая правка', p_expected_text:'Исходная правка', p_expected_edited_at:old,
+    });
+  } else await expect.poll(() => page.evaluate(() => window.__messageOperations.editRequest?.revision)).toBe(old);
+  await page.evaluate(async ({outcome, old, match}) => {
+    const ops = window.__messageOperations;
+    const row = {id:'one',chat_id:'source',sender_id:'self',text:'Новая правка',edited_at:match};
+    const update = patch => ops.emit('messages','UPDATE',{...row, ...patch});
+    if (outcome === 'same revision') {
+      await update({edited_at:old});
+    } else if (outcome === 'unrelated') {
+      for (const patch of [{id:'three'}, {chat_id:'target'}, {sender_id:'peer'}, {edited_at:old}, {text:'Другой текст'}]) await update(patch);
+    } else {
+      await update({});
+      if (outcome === 'superseded') {
+        await update({text:'Более поздняя правка',edited_at:'2026-10-19T13:02:00.123457Z'});
+        await update({}); // Late repeat of the older acknowledgement.
+      }
+      if (outcome === 'deleted') await ops.emit('messages','DELETE',{id:'one'});
+    }
+  }, {outcome, old, match});
+  if (outcome === 'another login') {
+    for (const [id,name] of [['another','Другой'],['self','Алексей']]) {
+      await page.evaluate(user => window.__messageOperations.setUser(user), {id,name});
+      await expect.poll(() => page.evaluate(() => window.__messageOperations.realtimeOwner)).toBe(id);
+    }
+    await input(page).fill('Черновик нового входа');
+  }
+  if (heldRpc) await heldRpc.abort('failed');
+  else await page.evaluate(outcome => {
+    if (outcome === 'offline rejection') Object.defineProperty(navigator, 'onLine', {configurable:true, get:() => false});
+    const failure = outcome === 'hard rejection' ? Object.assign(new Error('Отказ сервера'), {status:403})
+      : outcome === 'offline rejection' ? new Error('Отказ сервера') : new TypeError('Failed to fetch');
+    window.__messageOperations.rejectEdit(failure);
+  }, outcome);
+  if (outcome === 'another login') {
+    await expect(input(page)).toHaveValue('Черновик нового входа'); await expect(page.getByRole('alert')).toHaveCount(0); return;
+  }
+  if (outcome === 'confirmed') {
+    await expect(input(page)).toHaveValue('Черновик');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.locator('[data-message-id="one"]')).toContainText('Новая правка');
+  } else {
+    await expect(input(page)).toHaveValue('Новая правка');
+    await expect(page.getByRole('alert')).toContainText(outcome.endsWith('rejection') ? 'Отказ сервера' : 'Failed to fetch');
+    if (outcome === 'superseded') await expect(page.locator('[data-message-id="one"]')).toContainText('Более поздняя правка');
+    if (outcome === 'deleted') await expect(page.locator('[data-message-id="one"]')).toHaveCount(0);
+  }
+ });
+}

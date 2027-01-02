@@ -8,15 +8,15 @@ export function signalQueueChange(includeCurrentTab = false) {
   if (includeCurrentTab && typeof window !== 'undefined') window.dispatchEvent(new Event(QUEUE_CHANGE_KEY));
 }
 
-/** @param {unknown} err */
-export function isNetworkError(err) {
+/** @param {unknown} err @param {{allowOfflineHint?: boolean}} [options] */
+export function isNetworkError(err, { allowOfflineHint = true } = {}) {
   const error = /** @type {{ message?: unknown, code?: unknown, status?: unknown, statusCode?: unknown, name?: unknown } | null | undefined} */ (err);
   const message = String(error?.message || '').trim();
   const status = Number(error?.status ?? error?.statusCode);
   // A real server rejection isn't an offline retry even when connectivity
   // changed by the time the catch handler ran.
   if (status >= 400 || (/^(?:[0-9A-Z]{5}|PGRST[0-9]+)$/i).test(String(error?.code || ''))) return false;
-  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const offline = allowOfflineHint && typeof navigator !== 'undefined' && navigator.onLine === false;
   return offline
     || /FetchError|failed to fetch|networkerror/i.test(message)
     // WebKit fetch rejects with TypeError("Load failed"). PostgREST
