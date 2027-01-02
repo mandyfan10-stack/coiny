@@ -3,10 +3,8 @@ import { dataService } from '../../services/dataLayer';
 import { loadOfflineQueue, processOfflineQueueItem, isNetworkError } from '../../services/offlineQueue';
 import { getOfflineQueueEntry, putOfflineQueueEntry, readCachedOutboxConfirmation, settleOfflineQueueEntry } from '../../utils/indexedDbHelper';
 import { revokeManagedObjectUrl } from '../../utils/objectUrlRegistry';
-import { canResolveUploadedMedia } from '../../services/offlineQueueCore.js';
+import { canResolveUploadedMedia, OUTBOX_DELETE_CHANNEL, QUEUE_CHANGE_KEY, signalQueueChange } from '../../services/offlineQueueCore.js';
 import { compareMessages, replaceMessageInOrder } from '../../utils/messageCursor.ts';
-
-const QUEUE_CHANGE_KEY = 'coiny-offline-queue-change';
 
 function withQueueEntryLock(userId, queueId, callback) {
   if (typeof navigator.locks?.request === 'function') {
@@ -15,10 +13,6 @@ function withQueueEntryLock(userId, queueId, callback) {
   // Message IDs and attachment paths are already idempotent on the server.
   // Browsers without Web Locks still re-read the item before changing it.
   return callback();
-}
-
-function signalQueueChange() {
-  try { localStorage.setItem(QUEUE_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage disabled */ }
 }
 
 function applyQueueStatus(chats, chatId, optimisticId, nextMessage, uploadedItem) {
@@ -53,6 +47,8 @@ function applyQueueStatus(chats, chatId, optimisticId, nextMessage, uploadedItem
 /** An encrypted durable outbox. The in-memory array is a view, not a save payload. */
 export function useOfflineSync({
   currentUser,
+  watchConfirmedDelete,
+  noteConfirmedDelete,
   chats,
   setChats,
   e2eePrivateKeyRef,
@@ -98,11 +94,12 @@ export function useOfflineSync({
   const refreshQueue = useCallback(async () => {
     if (!userId || !isCurrentSession()) return;
     const version = queueVersion.current;
+    const previous = queueRef.current;
+    const deleted = new Map(previous.map(item => [item.queueId, watchConfirmedDelete?.(item.chatId, item.optimisticId)]));
     try {
       const entries = await loadOfflineQueue(userId);
       if (!isCurrentSession()) return;
       if (version !== queueVersion.current) return refreshQueue();
-      const previous = queueRef.current;
       const byId = new Map(entries.map((item) => [item.queueId, item]));
       const confirmed = new Map(await Promise.all(previous
         .filter((item) => !byId.has(item.queueId))
@@ -112,6 +109,7 @@ export function useOfflineSync({
       setChats((oldChats) => {
         if (!isCurrentSession()) return oldChats;
         return previous.reduce((nextChats, item) => {
+          if (deleted.get(item.queueId)?.()) return nextChats;
           const persisted = byId.get(item.queueId);
           if (!persisted) return applyQueueStatus(nextChats, item.chatId, item.optimisticId, confirmed.get(item.queueId), item);
           if (persisted.isFailed === item.isFailed) return nextChats;
@@ -120,11 +118,16 @@ export function useOfflineSync({
           });
         }, oldChats);
       });
+      for (const item of previous) {
+        if (item.hasOfflineMedia && !byId.has(item.queueId)
+            && (confirmed.get(item.queueId)?.media || !chatsRef.current.find(chat => chat.id === item.chatId)?.messages.some(m =>
+              m.id === item.optimisticId && !m.isOptimistic && m.media?.startsWith('blob:')))) revokeManagedObjectUrl(`offline:${item.optimisticId}`);
+      }
       updateQueue(() => entries);
     } catch (error) {
       console.error('Failed to load encrypted offline queue:', error);
     }
-  }, [userId, isCurrentSession, setChats, updateQueue]);
+  }, [userId, isCurrentSession, setChats, updateQueue, watchConfirmedDelete]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -144,17 +147,33 @@ export function useOfflineSync({
       setIsOnline(connected);
       if (connected) void refreshQueue();
     };
+    let notices;
+    try {
+      notices = new BroadcastChannel(OUTBOX_DELETE_CHANNEL);
+      notices.onmessage = ({ data }) => {
+        if (!isCurrentSession() || data?.userId !== userId || !data.chatId || !data.id) return;
+        noteConfirmedDelete?.(data.chatId, data.id);
+        setChats(previous => !isCurrentSession() ? previous : previous.map(chat => chat.id === data.chatId
+          ? { ...chat, messages: chat.messages.filter(row => row.id !== data.id || row.senderId !== userId) } : chat));
+        revokeManagedObjectUrl(`offline:${data.id}`);
+        void refreshQueue();
+      };
+    } catch { /* optional on older browsers */ }
+    const queueChanged = () => { void refreshQueue(); };
+    window.addEventListener(QUEUE_CHANGE_KEY, queueChanged);
     window.addEventListener('storage', handleStorage);
     window.addEventListener('online', handleConnectivity);
     window.addEventListener('offline', handleConnectivity);
     // Recover transitions between first render (or sign-in) and subscription.
     setIsOnline(navigator.onLine);
     return () => {
+      notices?.close();
+      window.removeEventListener(QUEUE_CHANGE_KEY, queueChanged);
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('online', handleConnectivity);
       window.removeEventListener('offline', handleConnectivity);
     };
-  }, [userId, isCurrentSession, refreshQueue, updateQueue, setIsOnline]);
+  }, [userId, isCurrentSession, refreshQueue, updateQueue, setIsOnline, noteConfirmedDelete, setChats]);
 
   const enqueueOfflineMessage = useCallback(async (item, message) => {
     if (!userId || !isCurrentSession()) return false;
@@ -185,6 +204,7 @@ export function useOfflineSync({
         if (!queued) break;
         deferred.add(queued.queueId);
         if (!chatsRef.current.some((chat) => chat.id === queued.chatId)) continue;
+        const deleted = watchConfirmedDelete?.(queued.chatId, queued.optimisticId);
         const stop = await withQueueEntryLock(userId, queued.queueId, async () => {
           if (!isCurrentSession()) return true;
           const item = await getOfflineQueueEntry(userId, queued.queueId);
@@ -240,11 +260,12 @@ export function useOfflineSync({
           };
           // Failed cache writes after a successful send leave the item retryable;
           // the deterministic message ID prevents sending it twice.
-          await settleOfflineQueueEntry(userId, item, confirmed);
+          const committed = deleted?.() ? await settleOfflineQueueEntry(userId, item) : await settleOfflineQueueEntry(userId, item, confirmed);
+          if (!committed) { await refreshQueue(); return false; }
           signalQueueChange();
           if (!isCurrentSession()) return true;
           updateQueue((previous) => previous.filter((entry) => entry.queueId !== item.queueId));
-          setChats((previous) => applyQueueStatus(previous, item.chatId, item.optimisticId, confirmed, item));
+          setChats((previous) => !isCurrentSession() || deleted?.() ? previous : applyQueueStatus(previous, item.chatId, item.optimisticId, confirmed, item));
           revokeManagedObjectUrl(`offline:${item.optimisticId}`);
           return false;
         });
@@ -267,7 +288,7 @@ export function useOfflineSync({
       }
     });
     return sync;
-  }, [userId, isCurrentSession, refreshQueue, updateQueue, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache, setIsOnline]);
+  }, [userId, isCurrentSession, refreshQueue, updateQueue, setChats, e2eePrivateKeyRef, sharedKeysCacheRef, setSharedKeysCache, setIsOnline, watchConfirmedDelete]);
 
   latestSyncRef.current = syncOfflineMessages;
 

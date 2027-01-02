@@ -1,4 +1,13 @@
 // @ts-check
+export const QUEUE_CHANGE_KEY = 'coiny-offline-queue-change';
+export const OUTBOX_DELETE_CHANNEL = 'coiny-outbox-deletion';
+
+/** Notify other tabs; a database-side deletion also needs to refresh its own tab. */
+export function signalQueueChange(includeCurrentTab = false) {
+  try { localStorage.setItem(QUEUE_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage disabled */ }
+  if (includeCurrentTab && typeof window !== 'undefined') window.dispatchEvent(new Event(QUEUE_CHANGE_KEY));
+}
+
 /** @param {unknown} err */
 export function isNetworkError(err) {
   const error = /** @type {{ message?: unknown, code?: unknown, status?: unknown, statusCode?: unknown, name?: unknown } | null | undefined} */ (err);

@@ -367,3 +367,61 @@ test('ordinary video and voice attachments retain real playback after media type
   await expect(viewer.locator('video')).toHaveAttribute('controls', '');
   await page.getByRole('button', { name: 'Закрыть просмотр', exact: true }).click();
 });
+
+test('failed remote continuation keeps the cursor and lets the user retry the same page', async ({ page }) => {
+  let failed = false;
+  await page.route(/https:\/\/media\.giphy\.com\//, route => route.fulfill({ contentType: 'image/gif', body: gifBytes }));
+  const requests = await setup(page, (route, request) => {
+    if (request.pos && !failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+    }
+    return route.fulfill({ json: { results: [gif(request.pos ? 'two' : 'one')], next: request.pos ? '' : 'opaque-page' } });
+  });
+  const results = page.locator('.gif-cell-btn');
+  await expect(results).toHaveAttribute('title', 'Remote GIF one');
+  await page.getByRole('button', { name: 'Загрузить ещё' }).click();
+  await expect(page.getByRole('button', { name: 'Повторить загрузку' })).toBeVisible();
+  await expect(results).toHaveCount(1);
+  await page.getByRole('button', { name: 'Повторить загрузку' }).click();
+  await expect(results).toHaveCount(2);
+  await expect(results.nth(1)).toHaveAttribute('title', 'Remote GIF two');
+  expect(requests.map(r => r.pos)).toEqual([null, 'opaque-page', 'opaque-page']);
+});
+
+test('continuing the curated catalogue does not send its offset to the remote provider', async ({ page }) => {
+  await page.route(/https:\/\/media\.giphy\.com\//, route => route.fulfill({ contentType: 'image/gif', body: gifBytes }));
+  const requests = await setup(page, (route, request) => request.pos
+    ? route.fulfill({ json: { results: [gif('unexpected')], next: '' } })
+    : route.fulfill({ status: 503, json: { error: 'Unavailable' } }));
+  const results = page.locator('.gif-cell-btn');
+  await expect(results).toHaveCount(20);
+  const original = await results.evaluateAll(buttons => buttons.map(button => button.title));
+  await page.getByRole('button', { name: 'Загрузить ещё' }).click();
+  await expect(results).toHaveCount(40);
+  const all = await results.evaluateAll(buttons => buttons.map(button => button.title));
+  expect(all.slice(0, 20)).toEqual(original);
+  expect(new Set(all).size).toBe(40);
+  expect(requests.map(r => r.pos)).toEqual([null]);
+});
+
+test('a stalled continuation times out and can retry without losing the visible GIF', async ({ page }) => {
+  let hold = true;
+  const requests = await setup(page, (route, request) => {
+    if (request.pos && hold) return; // Hold the response until the browser's real fetch is aborted.
+    return route.fulfill({ json: { results: [gif(request.pos ? 'two' : 'one')], next: request.pos ? '' : 'opaque-page' } });
+  });
+  const results = page.locator('.gif-cell-btn');
+  await expect(results).toHaveAttribute('title', 'Remote GIF one');
+  await page.clock.install();
+  await page.getByRole('button', { name: 'Загрузить ещё' }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  await page.clock.fastForward(10_001);
+  const retry = page.getByRole('button', { name: 'Повторить загрузку' });
+  await expect(retry).toBeVisible();
+  await expect(results).toHaveCount(1);
+  hold = false;
+  await retry.click();
+  await expect(results).toHaveCount(2);
+  expect(requests.map(r => r.pos)).toEqual([null, 'opaque-page', 'opaque-page']);
+});

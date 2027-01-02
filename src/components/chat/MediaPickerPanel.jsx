@@ -52,6 +52,7 @@ export default function MediaPickerPanel({
   const [gifs, setGifs] = useState([]);
   const [nextGifPos, setNextGifPos] = useState(null);
   const [isLoadingGifs, setIsLoadingGifs] = useState(false);
+  const [gifPageFailed, setGifPageFailed] = useState(false);
   const [isLoadingMoreGifs, setIsLoadingMoreGifs] = useState(false);
   const [activeGifCategory, setActiveGifCategory] = useState('trending');
 
@@ -231,6 +232,7 @@ export default function MediaPickerPanel({
     if (append && gifRequestRef.current?.pending) return;
     const request = { pending: true };
     gifRequestRef.current = request;
+    setGifPageFailed(false);
     if (append) {
       setIsLoadingMoreGifs(true);
     } else {
@@ -251,7 +253,10 @@ export default function MediaPickerPanel({
       }
       setNextGifPos(data.nextPos || null);
     } catch (e) {
-      if (gifRequestRef.current === request) console.warn('Error loading GIFs:', e);
+      if (gifRequestRef.current === request) {
+        if (append) setGifPageFailed(true);
+        console.warn('Error loading GIFs:', e);
+      }
     } finally {
       if (gifRequestRef.current === request) {
         request.pending = false;
@@ -265,6 +270,7 @@ export default function MediaPickerPanel({
   useLayoutEffect(() => {
     // Invalidate immediately, including the debounce interval and panel closure.
     gifRequestRef.current = null;
+    setGifPageFailed(false);
     setIsLoadingMoreGifs(false);
     setIsLoadingGifs(isOpen && activeTab === 'gif');
     if (!isOpen || activeTab !== 'gif') return undefined;
@@ -775,6 +781,7 @@ export default function MediaPickerPanel({
 
                 {nextGifPos && (
                   <div className="gif-load-more-wrapper">
+                    {gifPageFailed && <span role="status">Не удалось загрузить ещё GIF.</span>}
                     <button
                       type="button"
                       className="gif-load-more-btn"
@@ -784,7 +791,7 @@ export default function MediaPickerPanel({
                       }}
                       disabled={isLoadingMoreGifs}
                     >
-                      {isLoadingMoreGifs ? 'Загрузка...' : 'Загрузить ещё'}
+                      {isLoadingMoreGifs ? 'Загрузка...' : gifPageFailed ? 'Повторить загрузку' : 'Загрузить ещё'}
                     </button>
                   </div>
                 )}

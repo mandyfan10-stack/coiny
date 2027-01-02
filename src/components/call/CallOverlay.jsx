@@ -116,6 +116,13 @@ export default function CallOverlay() {
     if (callState.status === 'ended' || event.target.isContentEditable || event.target.closest?.('input, textarea')) return;
     event.preventDefault();
     event.stopPropagation();
+    // Dismiss a focused disclosure before treating Escape as a call action.
+    const quality = event.target.closest?.('details.call-quality[open]');
+    if (quality) {
+      quality.open = false;
+      quality.querySelector('summary')?.focus({ preventScroll: true });
+      return;
+    }
     if (callState.status === 'incoming') rejectCall();
     else endCall();
   };

@@ -156,10 +156,16 @@ self.addEventListener('push', event => {
   })());
 });
 
+// Old probes can resolve after a newer notification click. Only coalesce
+// unresolved navigation for the same recipient, not another signed-in user.
+const notificationClicks = new Map();
 self.addEventListener('notificationclick', event => {
   event.notification.close();
+  const target = notificationTarget(event.notification.data);
+  const token = {};
+  if (target) notificationClicks.set(target.ownerId, token);
+  const isCurrent = () => !target || notificationClicks.get(target.ownerId) === token;
   event.waitUntil((async () => {
-    const target = notificationTarget(event.notification.data);
     const scope = new URL(self.registration.scope);
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const candidates = windows.filter(candidate => {
@@ -169,6 +175,7 @@ self.addEventListener('notificationclick', event => {
     const matches = target ? await Promise.all(candidates.map(candidate => belongsToRecipient(candidate, target))) : [];
     const recipients = target ? candidates.filter((_, i) => matches[i]) : candidates;
     for (const client of recipients) {
+      if (!isCurrent()) return;
       try {
         // Do not reload an active call or discard a composed message.
         if (target) client.postMessage({ type: 'coiny:open-chat', target });
@@ -181,11 +188,14 @@ self.addEventListener('notificationclick', event => {
         if (await self.clients.get(client.id)) throw error;
       }
     }
+    if (!isCurrent()) return;
     if (target) {
       // Fragment routing keeps the HTTP request on the exact offline start page.
       // Both components are restricted to URL-safe identifiers by notificationTarget.
       scope.hash = '/notification/' + target.ownerId + '/' + target.chatId;
     }
     await self.clients.openWindow(scope.href);
-  })());
+  })().finally(() => {
+    if (target && isCurrent()) notificationClicks.delete(target.ownerId);
+  }));
 });

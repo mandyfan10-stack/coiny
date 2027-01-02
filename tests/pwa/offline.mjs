@@ -135,6 +135,75 @@ try {
   await delayedTab.close();
   console.log('PASS closing the recipient tab during probes preserves the notification destination');
 
+  // Two notification clicks can overlap while different windows answer their
+  // account probes. Deliver the newest click even if the first probe finishes last.
+  const orderTab = await tab();
+  await orderTab.goto(start + 'probe-fixture');
+  await orderTab.evaluate(() => {
+    window.__openedChats = [];
+    navigator.serviceWorker.addEventListener('message', event => {
+      const { type, target } = event.data || {};
+      if (type === 'fixture:read-opened') return event.ports[0].postMessage(window.__openedChats);
+      if (!target || target.ownerId !== 'order-owner') return;
+      if (type === 'coiny:notification-probe') {
+        if (target.chatId === 'first') {
+          window.__heldReply = () => event.ports[0].postMessage({ accepted: true });
+          navigator.serviceWorker.controller.postMessage({ type: 'fixture:second-click' });
+        } else event.ports[0].postMessage({ accepted: true });
+      } else if (type === 'coiny:open-chat') {
+        window.__openedChats.push(target.chatId);
+        if (target.chatId === 'second') window.__heldReply();
+      }
+    });
+  });
+  const orderRun = probeWorker.evaluate(async () => {
+    // OS click and user-activation-gated focus are modeled. The installed
+    // worker's enumeration, probes, responses, and deliveries use real clients.
+    function click(chatId) {
+      let work;
+      const event = new Event('notificationclick');
+      Object.assign(event, {
+        notification: { data: { ownerId: 'order-owner', chatId }, close() {} },
+        waitUntil(promise) { work = promise; }
+      });
+      self.dispatchEvent(event);
+      return work;
+    }
+    const focus = WindowClient.prototype.focus;
+    const cold = [];
+    WindowClient.prototype.focus = async function () { return this; };
+    Object.defineProperty(self.clients, 'openWindow', { configurable: true, value: async url => { cold.push(url); return null; } });
+    try {
+      let second;
+      const started = new Promise(resolve => {
+        self.addEventListener('message', function next(event) {
+          if (event.data?.type !== 'fixture:second-click') return;
+          self.removeEventListener('message', next);
+          second = click('second');
+          resolve();
+        });
+      });
+      const first = click('first');
+      await started;
+      await Promise.all([first, second]);
+      // Fence the real page message queue behind both completed operations.
+      const client = (await self.clients.matchAll()).find(c => c.url.endsWith('/probe-fixture'));
+      const channel = new MessageChannel();
+      const observed = new Promise(resolve => { channel.port1.onmessage = e => { channel.port1.close(); resolve(e.data); }; });
+      client.postMessage({ type: 'fixture:read-opened' }, [channel.port2]);
+      return { opened: await observed, cold };
+    } finally { WindowClient.prototype.focus = focus; delete self.clients.openWindow; }
+  });
+  let orderTimer;
+  try {
+    const clickOrder = await Promise.race([orderRun, new Promise((_, reject) => {
+      orderTimer = setTimeout(() => reject(new Error('notification click order fixture did not settle')), 10000);
+    })]);
+    assert.deepEqual(clickOrder, { opened: ['second'], cold: [] });
+  } finally { clearTimeout(orderTimer); }
+  await orderTab.close();
+  console.log('PASS a slower first notification click cannot reopen the previous conversation');
+
   // A reachable gateway can return an HTTP error rather than drop the connection.
   const outage = await tab();
   holdNextStart = true;

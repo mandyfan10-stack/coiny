@@ -49,6 +49,8 @@ function normalizeTenorItem(item) {
   };
 }
 
+/** @typedef {{ source: 'curated' | 'tenor', value: string }} GifCursor */
+
 /**
  * Filter curated GIFs with tokenized multilingual search and pagination
  *
@@ -86,7 +88,8 @@ function searchLocalGifs(query = '', category = '', pos = null, limit = 20) {
   }
 
   const paged = pool.slice(offset, offset + limit);
-  const nextPos = offset + limit < pool.length ? String(offset + limit) : null;
+  /** @type {GifCursor | null} */
+  const nextPos = offset + limit < pool.length ? { source: 'curated', value: String(offset + limit) } : null;
 
   return {
     results: paged.map((g) => ({
@@ -118,64 +121,48 @@ async function fetchTenor(path, params) {
     if (value != null && value !== '') url.searchParams.set(name, String(value));
   }
 
-  const response = await fetch(url.toString());
-  if (!response.ok) {
-    throw new Error(`Tenor API responded with status ${response.status}`);
-  }
-  return response.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) throw new Error(`Tenor API responded with status ${response.status}`);
+    return await response.json(); // The response body may stall after the headers.
+  } finally { clearTimeout(timer); }
 }
 
 /**
- * Fetch featured/trending GIFs from Tenor or local curated database
- *
- * @param {string | null} [pos] pagination cursor
- * @param {number} [limit]
- */
-export async function fetchTrendingTenorGifs(pos = null, limit = 20) {
-  if (TENOR_API_KEY) {
-    try {
-      const data = await fetchTenor('featured', { limit, pos });
-      if (data && Array.isArray(data.results)) {
-        return {
-          results: data.results.map(normalizeTenorItem),
-          nextPos: data.next || null
-        };
-      }
-    } catch (err) {
-      console.warn('Tenor API offline/failed, using fallback curated GIFs:', err);
-    }
-  }
-  return searchLocalGifs('', 'trending', pos, limit);
-}
-
-/**
- * Search GIFs using Tenor API or local curated database
- *
+ * Each continuation belongs to exactly one catalogue. A remote cursor is
+ * opaque, not an offset into our curated list (or vice versa).
  * @param {string} query
- * @param {string | null} [pos] pagination cursor
- * @param {number} [limit]
- * @param {string} [category]
+ * @param {string} category
+ * @param {GifCursor | null} cursor
+ * @param {number} limit
  */
-export async function searchTenorGifs(query, pos = null, limit = 20, category = '') {
-  const cleanQuery = String(query || '').trim();
-  if (!cleanQuery && !category) {
-    return fetchTrendingTenorGifs(pos, limit);
-  }
-
-  if (TENOR_API_KEY) {
+async function loadGifPage(query, category, cursor, limit) {
+  if (TENOR_API_KEY && cursor?.source !== 'curated') {
     try {
-      const searchTarget = cleanQuery || category || '';
-      const data = await fetchTenor('search', { q: searchTarget, limit, pos });
-      if (data && Array.isArray(data.results)) {
-        return {
-          results: (data.results || []).map(normalizeTenorItem),
-          nextPos: data.next || null
-        };
-      }
-    } catch (err) {
-      console.warn('Tenor Search API error, searching local fallback GIFs:', err);
+      const q = query || category;
+      const data = await fetchTenor(q ? 'search' : 'featured', { q: q || undefined, limit, pos: cursor?.value });
+      if (!Array.isArray(data?.results)) throw new Error('Invalid Tenor response');
+      /** @type {GifCursor | null} */
+      const nextPos = data.next ? { source: 'tenor', value: String(data.next) } : null;
+      return { results: data.results.map(normalizeTenorItem), nextPos };
+    } catch (error) {
+      // Only a new search may switch catalogues. Let the picker retry the
+      // same remote page without adding unrelated results or losing its cursor.
+      if (cursor) throw error;
+      console.warn('Tenor unavailable, using curated GIFs:', error);
     }
   }
+  return searchLocalGifs(query, category || query || 'trending', cursor?.value ?? null, limit);
+}
 
-  return searchLocalGifs(cleanQuery, category || cleanQuery, pos, limit);
+/** @param {GifCursor | null} [cursor] @param {number} [limit] */
+export function fetchTrendingTenorGifs(cursor = null, limit = 20) {
+  return loadGifPage('', '', cursor, limit);
+}
+
+/** @param {string} query @param {GifCursor | null} [cursor] @param {number} [limit] @param {string} [category] */
+export function searchTenorGifs(query, cursor = null, limit = 20, category = '') {
+  return loadGifPage(String(query || '').trim(), category, cursor, limit);
 }

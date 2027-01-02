@@ -1396,3 +1396,25 @@ test('keyboard users can choose either camera in the grid and keep focus on its 
   await page.getByTitle('Завершить звонок', {exact:true}).click();
   await expect(page.getByTestId('status-B')).toHaveText(/ended|idle/);
 });
+
+test('Escape closes focused call quality details without hanging up an active call', async ({ page, browserName }) => {
+  await open(page, '?overlay=A');
+  await page.getByRole('button', { name: 'Start A', exact: true }).click();
+  await page.getByRole('button', { name: 'Accept B', exact: true }).evaluate(button => button.click());
+  const overlay = page.getByRole('region', { name: /^Активный звонок:/ });
+  const quality = overlay.locator('details.call-quality');
+  const summary = quality.locator('summary');
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(quality).toHaveAttribute('open', '');
+  if (browserName === 'chromium') await connected(page);
+  await page.keyboard.press('Escape');
+  await expect(quality).not.toHaveAttribute('open', '');
+  await expect(page.getByTestId('status-A')).toHaveText('connected');
+  await expect(page.getByTestId('status-B')).toHaveText('connected');
+  await expect(summary).toBeFocused();
+  if (browserName === 'chromium') await advancing(page, await snapshot(page));
+  // Once the disclosure is closed, the overlay keeps its normal hangup shortcut.
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('status-A')).toHaveText('ended');
+});

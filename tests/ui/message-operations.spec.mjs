@@ -1409,3 +1409,131 @@ test('late forward delivery does not dismiss a new forwarding dialog on a return
  await expect(rows.nth(0)).toContainText('Новый комментарий');
  await expect(rows.nth(1)).toContainText('Сообщение Анны');
 });
+
+for (const mode of ['confirmed deletion','ordinary eviction','deletion in another tab']) {
+ const removed = mode !== 'ordinary eviction';
+ test(`late outbox receipt after ${mode} preserves server history`, async ({page, context, baseURL}) => {
+  const local = new URL(baseURL).origin;
+  await context.route(/^https?:/, route => new URL(route.request().url()).origin === local ? route.continue() : route.abort());
+  await page.goto(fixture + '?outbox');
+  await expect(input(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+  const online = value => page.evaluate(value => {
+   Object.defineProperty(navigator, 'onLine', {configurable:true, get:() => value});
+   window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+  }, value);
+  await online(false);
+  await input(page).fill('Проверка очереди'); await input(page).press('Enter');
+  await expect(input(page)).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.queue.length)).toBe(1);
+  const id = await page.evaluate(() => {
+   window.__messageOperations.holdSend = true;
+   return window.__messageOperations.queue[0].optimisticId;
+  });
+  const bubble = page.locator(`[data-message-id="${id}"]`);
+  await online(true);
+  await expect.poll(() => page.evaluate(() => typeof window.__messageOperations.releaseSend)).toBe('function');
+  await page.evaluate(id => window.__messageOperations.emit('messages','INSERT',{id, chat_id:'source', sender_id:'self',
+   text:'Проверка очереди',created_at:'2026-10-19T10:00:00Z'}), id);
+  await expect.poll(() => page.evaluate(id => window.__messageOperations.chats[0].messages.find(m=>m.id===id)?.isOptimistic, id)).toBe(false);
+  // Receiving tab may be the only one with a working Realtime channel.
+  // Eviction alone in the originating tab must not stand in for a deletion.
+  if (mode === 'deletion in another tab') {
+   const other = await context.newPage();
+   try {
+    await other.routeWebSocket(/.*/, () => {});
+    await other.goto(fixture + '?outbox');
+    await expect.poll(() => other.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+    await other.evaluate(id => window.__messageOperations.emit('messages','DELETE',{id}), id);
+    await expect.poll(() => other.evaluate(async id =>
+     !(await (await import('/src/utils/indexedDbHelper.js')).getOfflineQueueEntry('self',id)), id)).toBe(true);
+   } finally { await other.close(); }
+  }
+  await page.evaluate(async ({id,removed}) => {
+   const c = window.__messageOperations;
+   if (removed === 'confirmed deletion') await c.emit('messages','DELETE',{id});
+   else if (removed === 'ordinary eviction') c.evictMessage('source',id);
+  }, {id,removed:mode});
+  await expect(bubble).toHaveCount(0);
+  await page.evaluate(async () => {
+   const c = window.__messageOperations, drained = c.sync();
+   c.releaseSend(); await drained;
+  });
+  await expect.poll(() => page.evaluate(() => window.__messageOperations.queue.length)).toBe(0);
+  await expect(bubble).toHaveCount(removed ? 0 : 1);
+  await expect.poll(() => page.evaluate(async id => {
+   const db = await import('/src/utils/indexedDbHelper.js');
+   return (await db.getCachedMessagesForChat('source','self')).some(m=>m.id===id);
+  }, id)).toBe(!removed);
+  expect(await page.evaluate(() => window.__messageOperations.requests.filter(x=>x.kind==='send').length)).toBe(1);
+ });
+}
+
+test('confirmed deletion releases the queued image preview and keeps unrelated outbox entries', async ({page, baseURL}) => {
+ const local = new URL(baseURL).origin;
+ await page.route(/^https?:/, route => new URL(route.request().url()).origin === local ? route.continue() : route.abort());
+ await page.goto(fixture + '?outbox');
+ await expect(input(page)).toBeVisible();
+ await expect.poll(() => page.evaluate(() => window.__messageOperations.listenerCount())).toBe(3);
+ const id = await page.evaluate(async () => {
+  const c = window.__messageOperations, db = await import('/src/utils/indexedDbHelper.js');
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKd0JAAIrAVvlsR5bAAAAAElFTkSuQmCC'), ch => ch.charCodeAt(0));
+  const png = new Blob([bytes],{type:'image/png'});
+  Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false});
+  window.dispatchEvent(new Event('offline'));
+  const id = await c.sendAttachment(png);
+  const own = await db.getOfflineQueueEntry('self',id);
+  await db.putOfflineQueueEntry('sibling',{...own,senderId:'sibling'});
+  await db.deleteCachedMessage(id, 'another-chat', 'self', {confirmedDelete:true});
+  if (!(await db.getOfflineQueueEntry('self',id)) || !(await db.getOfflineAttachment(id,'self'))) throw new Error('Unrelated deletion changed the queue');
+  return id;
+ });
+ const image=page.locator(`[data-message-id="${id}"] img.bubble-media`);
+ await expect(image).toHaveJSProperty('naturalWidth',1);
+ const preview=await page.evaluate(id=>window.__messageOperations.chats[0].messages.find(x=>x.id===id).media,id);
+ expect(preview).toMatch(/^blob:/);
+ expect(await page.evaluate(async url=>(await fetch(url)).ok,preview)).toBe(true);
+ await page.evaluate(id=>window.__messageOperations.emit('messages','DELETE',{id,chat_id:'source'}),id);
+ await expect(image).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>window.__messageOperations.queue.length)).toBe(0);
+ const entries = await page.evaluate(async id=>{
+  const db=await import('/src/utils/indexedDbHelper.js');
+  return [await db.getOfflineQueueEntry('self',id),await db.getOfflineAttachment(id,'self'),(await db.getOfflineQueueEntry('sibling',id))?.senderId];
+ },id);
+ expect(entries).toEqual([null,null,'sibling']);
+ // URL registry uses a three-second grace period to let mounted consumers unwind.
+ await expect.poll(()=>page.evaluate(async url=>{try { return (await fetch(url)).ok; } catch { return false; }},preview),{timeout:8000}).toBe(false);
+});
+
+test('outbox deletion revalidates a concurrent failure write and does not remove a changed destination', async ({page}) => {
+ await open(page);
+ const results = await page.evaluate(async () => {
+  const db = await import('/src/utils/indexedDbHelper.js');
+  const results = [];
+  for (const changeChat of [false,true]) {
+   const id=crypto.randomUUID(), user='self';
+   const initial={queueId:id,optimisticId:id,chatId:'source',senderId:user,text:'Исходный текст',queuedAt:Date.now()};
+   await db.putOfflineQueueEntry(user,initial);
+   const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+   let notify, resume, held=false;
+   const started=new Promise(resolve=>{notify=resolve;});
+   const gate=new Promise(resolve=>{resume=resolve;});
+   crypto.subtle.decrypt=async (...args)=>{
+    const plaintext=await decrypt(...args);
+    if (!held && new TextDecoder().decode(args[0].additionalData).includes(id)) {
+      held=true; notify(); await gate;
+    }
+    return plaintext;
+   };
+   try {
+    const deletion=db.deleteCachedMessage(id,'source',user,{confirmedDelete:true});
+    await started;
+    await db.putOfflineQueueEntry(user,{...initial,chatId:changeChat?'target':'source',isFailed:true},null,{update:true});
+    resume(); await deletion;
+    results.push((await db.getOfflineQueueEntry(user,id))?.chatId || null);
+   } finally { resume(); crypto.subtle.decrypt=decrypt; }
+  }
+  return results;
+ });
+ expect(results).toEqual([null,'target']);
+});

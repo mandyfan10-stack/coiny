@@ -5,7 +5,7 @@ import {
   encryptOfflineQueuePayload,
   generateOfflineQueueKey
 } from './offlineQueueCrypto.js';
-import { canResolveUploadedMedia } from '../services/offlineQueueCore.js';
+import { canResolveUploadedMedia, OUTBOX_DELETE_CHANNEL, signalQueueChange } from '../services/offlineQueueCore.js';
 import { compareMessages } from './messageCursor.ts';
 import { mergeRealtimeReadState } from './chatReadState.js';
 import { preferMessageBody } from './messageContent.ts';
@@ -360,10 +360,15 @@ export async function settleOfflineQueueEntry(userId, item, confirmed = null) {
   const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
   const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
   const legacyKey = `chat-messages:${userContext(userId)}:${item.chatId}`;
-  const [cached, oldMessages] = await Promise.all([
-    requestResult(cache.get(item.optimisticId)), requestResult(legacy.get(legacyKey))
+  const queue = tx.objectStore(OFFLINE_QUEUE_STORE_NAME);
+  const key = queueEntryKey(userId, item.queueId);
+  const [exists, cached, oldMessages] = await Promise.all([
+    requestResult(queue.getKey(key)), requestResult(cache.get(item.optimisticId)), requestResult(legacy.get(legacyKey))
   ]);
-  tx.objectStore(OFFLINE_QUEUE_STORE_NAME).delete(queueEntryKey(userId, item.queueId));
+  // An explicit server DELETE (possibly in another tab) or another successful
+  // drain already retired this exact item. Never reconstruct history from it.
+  if (!exists) { await complete; return false; }
+  queue.delete(key);
   tx.objectStore(ATTACHMENT_STORE_NAME).delete(item.optimisticId);
   const scoped = cached?.userId === userContext(userId) && cached.chatId === String(item.chatId);
   const settled = scoped && !cached.isOptimistic && !cached.isPending && !cached.isFailed;
@@ -390,6 +395,7 @@ export async function settleOfflineQueueEntry(userId, item, confirmed = null) {
       : next, legacyKey);
   }
   await complete;
+  return true;
 }
 
 export async function saveOfflineAttachment(optimisticId, blob, userId = 'anonymous') {
@@ -777,17 +783,56 @@ export async function getCachedMessagesBeforeTimestamp(chatId, beforeTimestamp, 
 /**
  * Delete a single cached message by message ID
  */
-export async function deleteCachedMessage(messageId, chatId, userId) {
+export async function deleteCachedMessage(messageId, chatId, userId, { confirmedDelete = false, retryChange = 2 } = {}) {
   if (!messageId || !userId || typeof indexedDB === 'undefined') return;
   try {
     const generation = databaseGeneration;
     const db = await initOfflineDB();
+    // Queue bodies are encrypted. Validate the destination before opening the
+    // write transaction, then compare the verified envelope inside it.
+    const id = String(messageId), queueKey = queueEntryKey(userId, id);
+    let matchingPayload, queuedChatId;
+    if (confirmedDelete) {
+      const queued = await requestResult(db.transaction(OFFLINE_QUEUE_STORE_NAME).objectStore(OFFLINE_QUEUE_STORE_NAME).get(queueKey));
+      if (queued?.payload) {
+        try {
+          const item = await decryptOfflineQueuePayload(queued.payload, await getLocalCryptoKey(), queueEntryContext(userId, id));
+          if (isOwnedQueueEntry(item, userId) && item.queueId === id && item.optimisticId === id
+              && (!chatId || item.chatId === chatId)) {
+            matchingPayload = queued.payload;
+            queuedChatId = item.chatId;
+          }
+        } catch { /* Leave an unreadable queue record alone; still remove confirmed history. */ }
+      }
+    }
     assertDatabaseGeneration(generation);
-    const tx = db.transaction([MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME, CHATS_CACHE_STORE_NAME], 'readwrite');
+    const stores = [MESSAGES_CACHE_V2_STORE_NAME, MESSAGES_CACHE_STORE_NAME, CHATS_CACHE_STORE_NAME];
+    if (matchingPayload) stores.push(OFFLINE_QUEUE_STORE_NAME, ATTACHMENT_STORE_NAME);
+    const tx = db.transaction(stores, 'readwrite');
     const cache = tx.objectStore(MESSAGES_CACHE_V2_STORE_NAME);
     const legacy = tx.objectStore(MESSAGES_CACHE_STORE_NAME);
     const owner = userContext(userId);
-    const id = String(messageId);
+    let retired = false, changed = false;
+    if (matchingPayload) {
+      // The server message UUID is the outgoing queue key. Limit removal to
+      // this owner and an actual queued item, not an ordinary cache eviction.
+      const queue = tx.objectStore(OFFLINE_QUEUE_STORE_NAME);
+      const pending = queue.get(queueKey);
+      pending.onsuccess = () => {
+        if (!pending.result?.payload) return;
+        if (pending.result.payload.iv !== matchingPayload.iv || pending.result.payload.ciphertext !== matchingPayload.ciphertext) {
+          changed = true;
+          return;
+        }
+        retired = true;
+        queue.delete(queueKey);
+        const files = tx.objectStore(ATTACHMENT_STORE_NAME);
+        const attachment = files.get(id);
+        attachment.onsuccess = () => {
+          if (attachment.result?.userId === owner) files.delete(id);
+        };
+      };
+    }
     // The sidebar hydrates from a separate owner-scoped snapshot even when
     // no history request is pending. Remove its preview in the same commit.
     const lists = tx.objectStore(CHATS_CACHE_STORE_NAME);
@@ -838,6 +883,21 @@ export async function deleteCachedMessage(messageId, chatId, userId) {
       };
     };
     await transactionComplete(tx);
+    if (changed && retryChange > 0) {
+      // A retry or late failure may have updated the same queue item. Re-read
+      // its encrypted identity, never delete an unverified replacement.
+      assertDatabaseGeneration(generation);
+      return deleteCachedMessage(messageId, chatId, userId, { confirmedDelete, retryChange: retryChange - 1 });
+    }
+    if (matchingPayload && !changed) {
+      // An active sibling may have received the INSERT but missed the DELETE.
+      // Carry only the verified identifiers ephemerally, never in localStorage.
+      try {
+        const channel = new BroadcastChannel(OUTBOX_DELETE_CHANNEL);
+        try { channel.postMessage({ userId, chatId: queuedChatId, id }); } finally { channel.close(); }
+      } catch { /* Realtime and durable queue reconciliation still work without BroadcastChannel. */ }
+    }
+    if (retired) signalQueueChange(true);
   } catch (err) {
     console.warn('Failed to delete cached message:', err);
   }

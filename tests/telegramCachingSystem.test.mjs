@@ -117,7 +117,7 @@ test('useChatLoader implements instant 0ms chat list startup and SWR message hyd
 
 test('useChatRealtime immediately updates IndexedDB cache on INSERT, UPDATE, and DELETE', () => {
   assert.match(useChatRealtimeCode, /saveCachedMessage\(formattedMsg,\s*newMsg\.chat_id,\s*currentUser\.id\)/);
-  assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId,\s*chatId,\s*currentUser\.id\)/);
+  assert.match(useChatRealtimeCode, /deleteCachedMessage\(deletedMsgId,\s*chatId,\s*currentUser\.id,\s*\{ confirmedDelete: true \}\)/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(row\.id/);
   assert.match(useChatRealtimeCode, /updateCachedMessageFields\(existing\.id,\s*fields,\s*\{ chatId: chat\.id, userId: currentUser\.id \}\)/);
 });
@@ -127,7 +127,7 @@ test('useChatActions writes optimistic and confirmed messages to cache', () => {
   const deletion = useChatActionsCode.slice(useChatActionsCode.indexOf('const deleteMessage ='), useChatActionsCode.indexOf('const toggleReaction ='));
   const serverAck = deletion.indexOf('await dataService.deleteMessage(messageId);');
   const updateUi = deletion.indexOf('setChats(previous');
-  const cleanCache = deletion.indexOf('await deleteCachedMessage(messageId, chatId, currentUser.id);');
+  const cleanCache = deletion.indexOf('await deleteCachedMessage(messageId, chatId, currentUser.id, { confirmedDelete: true });');
   assert.ok(serverAck >= 0 && serverAck < updateUi && updateUi < cleanCache);
   assert.match(useChatActionsCode, /updateCachedMessageFields\(messageId,\s*\{\s*reactions:/);
   assert.match(useChatActionsCode, /const fields = \{ readForViewer: true/);

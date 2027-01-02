@@ -209,3 +209,27 @@ test('push payloads cannot supply notification previews or external navigation U
   assert.equal(JSON.stringify(sw.shown).includes('secret plaintext'), false);
   assert.equal(JSON.stringify(sw.shown).includes('attacker.example'), false);
 });
+
+test('overlapping cold clicks preserve other recipients and discard only a superseded target', async () => {
+  const waiters = new Map();
+  let started;
+  const sw = worker([{ url: 'https://example.com/coiny/', postMessage(data, ports) {
+    waiters.set(data.target.chatId, () => ports[0].postMessage({ accepted: false }));
+    started();
+  } }]);
+  const click = async (ownerId, chatId) => {
+    const probeStarted = new Promise(resolve => { started = resolve; });
+    const done = sw.dispatch('notificationclick', { notification: { data: { ownerId, chatId }, close() {} } });
+    await probeStarted;
+    assert.ok(waiters.has(chatId));
+    return { done };
+  };
+  const old = await click('alice', 'first');
+  const other = await click('bob', 'parallel');
+  const newer = await click('alice', 'second');
+  for (const id of ['second', 'parallel', 'first']) waiters.get(id)();
+  await Promise.all([old.done, other.done, newer.done]);
+  assert.deepEqual(sw.opened.map(url => new URL(url).hash).sort(), [
+    '#/notification/alice/second', '#/notification/bob/parallel'
+  ]);
+});

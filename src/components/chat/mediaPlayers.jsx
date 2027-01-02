@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, VolumeX, Volume2, Maximize2 } from 'lucide-react';
+import { Play, Pause, VolumeX, Volume2, Maximize2, RotateCcw } from 'lucide-react';
 import StickerMessage from '../StickerMessage';
 import useResolvedMedia from '../../hooks/useResolvedMedia';
 import useImageFallback from '../../hooks/useImageFallback';
@@ -110,6 +110,7 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [maxDuration, setMaxDuration] = useState(duration || 0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const audioRef = useRef(null);
 
   // Safely probe WebM duration on an off-screen Audio probe without corrupting the main player's currentTime
@@ -163,6 +164,12 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
     const releasePlayback = () => {
       if (playingVoiceNote === audio) playingVoiceNote = null;
     };
+    const handleError = () => {
+      if (!audio.error) return;
+      releasePlayback();
+      setIsPlaying(false);
+      setLoadFailed(true);
+    };
     const handlePlay = () => {
       if (audio.paused) return;
       if (playingVoiceNote && playingVoiceNote !== audio) playingVoiceNote.pause();
@@ -192,6 +199,7 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
     };
 
     const handleLoadedMetadata = () => {
+      setLoadFailed(false);
       if (audio.duration && !isNaN(audio.duration) && audio.duration !== Infinity) {
         setMaxDuration(audio.duration);
       }
@@ -199,6 +207,8 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
       setCurrentTime(0);
     };
 
+    setLoadFailed(Boolean(audio.error));
+    audio.addEventListener('error', handleError);
     audio.addEventListener('play', handlePlay);
     audio.addEventListener('pause', handlePause);
     audio.addEventListener('ended', handleEnded);
@@ -210,6 +220,7 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
     audio.currentTime = 0;
 
     return () => {
+      audio.removeEventListener('error', handleError);
       audio.removeEventListener('play', handlePlay);
       audio.removeEventListener('pause', handlePause);
       audio.removeEventListener('ended', handleEnded);
@@ -242,6 +253,14 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
     e.stopPropagation();
     const audio = audioRef.current;
     if (!audio) return;
+    // play() alone reuses a failed resource. Reload only this note, and only
+    // on a user gesture, so a failed attachment never loops in the background.
+    if (audio.error) {
+      setLoadFailed(false);
+      audio.load();
+      audio.play().catch(() => {});
+      return;
+    }
     if (!audio.paused) {
       audio.pause();
     } else {
@@ -274,8 +293,8 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
   return (
     <div className="voice-player-bubble" onClick={(e) => e.stopPropagation()}>
       <audio ref={audioRef} src={audioUrl} preload="metadata" />
-      <button className="voice-play-btn" onClick={togglePlay} aria-label={isPlaying ? "Пауза" : "Воспроизвести"}>
-        {isPlaying ? (
+      <button type="button" className="voice-play-btn" onClick={togglePlay} aria-label={loadFailed ? "Повторить воспроизведение" : isPlaying ? "Пауза" : "Воспроизвести"}>
+        {loadFailed ? <RotateCcw size={14} aria-hidden="true" /> : isPlaying ? (
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
             <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
           </svg>
@@ -289,6 +308,8 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
         <input
           type="range"
           className="voice-seek-bar"
+          disabled={loadFailed}
+          aria-label="Перемотка голосового сообщения"
           min={0}
           max={maxDuration || 100}
           step={0.01}
@@ -297,7 +318,8 @@ function VoiceMessagePlayer({ audioUrl, duration = 0 }) {
           style={{ '--voice-progress': `${progressPercent}%` }}
         />
         <div className="voice-player-meta">
-          <span>{formatTime(currentTime)} / {formatTime(maxDuration)}</span>
+          {loadFailed ? <span role="status">Не удалось воспроизвести</span> :
+            <span>{formatTime(currentTime)} / {formatTime(maxDuration)}</span>}
         </div>
       </div>
     </div>

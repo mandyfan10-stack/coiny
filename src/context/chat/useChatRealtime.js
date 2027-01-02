@@ -286,7 +286,7 @@ export function useChatRealtime({
             const chatId = payload.old.chat_id || chatsRef.current.find(chat =>
               chat.messages.some(message => message.id === deletedMsgId))?.id;
             noteConfirmedDelete?.(chatId, deletedMsgId);
-            void deleteCachedMessage(deletedMsgId, chatId, currentUser.id);
+            void deleteCachedMessage(deletedMsgId, chatId, currentUser.id, { confirmedDelete: true });
             setChats((prevChats) => prevChats.map((chat) => {
               const removed = chat.messages.find((message) => message.id === deletedMsgId);
               if (!removed) return chat;

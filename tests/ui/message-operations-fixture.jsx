@@ -103,7 +103,7 @@ function Harness() {
  const deletions = React.useMemo(createDeletionJournal, [user.id]);
  React.useEffect(() => { control.realtimeOwner = user.id; }, [user.id]);
  const activeChat = chats.find(chat => chat.id === ui.activeChatId);
- const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, chats, setChats,
+ const outbox = useOfflineSync({ currentUser: liveOutbox ? user : null, watchConfirmedDelete: deletions.watch, noteConfirmedDelete: deletions.confirm, chats, setChats,
   e2eePrivateKeyRef: key, sharedKeysCacheRef: keys, setSharedKeysCache: noop });
  const actions = useChatActions({ currentUser: user, chats, setChats, activeChatId: ui.activeChatId,
   setActiveChatId: ui.setActiveChatId, fetchChats: noop, enqueueOfflineMessage: liveOutbox ? outbox.enqueueOfflineMessage : async (item) => { setQueue((previous) => [...previous, item]); return true; },
@@ -116,6 +116,7 @@ function Harness() {
  React.useEffect(() => { setActiveChatId('source'); }, [setActiveChatId]);
  React.useEffect(() => { localStorage.setItem('operations-messages', JSON.stringify(chats)); }, [chats]);
  control.select = ui.setActiveChatId; control.setUser = setUser; control.chats = chats; control.queue = liveOutbox ? outbox.offlineQueue : queue;
+ if (liveOutbox) control.sync = outbox.syncOfflineMessages;
  if (liveOutbox) control.sendAttachment = blob => actions.sendMessage('Подпись', null, null, blob, 'image');
  control.evictMessage = (chatId, id) => setChats(previous => previous.map(chat => chat.id !== chatId ? chat : {
   ...chat, messages: chat.messages.filter(row => row.id !== id)

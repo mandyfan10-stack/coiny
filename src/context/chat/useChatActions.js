@@ -578,7 +578,7 @@ export function useChatActions({
     setChats(previous => !isCurrentSession() ? previous : previous.map(chat => chat.id === chatId
       ? { ...chat, messages: chat.messages.filter(message => message.id !== messageId) }
       : chat));
-    await deleteCachedMessage(messageId, chatId, currentUser.id);
+    await deleteCachedMessage(messageId, chatId, currentUser.id, { confirmedDelete: true });
   }, [currentUser, isCurrentSession, setChats, noteConfirmedDelete]);
 
   const reactionQueues = useRef(new Map());

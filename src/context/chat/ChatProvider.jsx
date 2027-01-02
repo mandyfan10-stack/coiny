@@ -66,15 +66,6 @@ export const ChatProvider = ({ children }) => {
   useEffect(() => { e2eePrivateKeyRef.current = e2eePrivateKey; }, [e2eePrivateKey]);
   useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
 
-  const offline = useOfflineSync({
-    currentUser,
-    chats,
-    setChats,
-    e2eePrivateKeyRef,
-    sharedKeysCacheRef,
-    setSharedKeysCache
-  });
-
   const stickers = useStickers(currentUser);
   const stories = useStories(currentUser);
   const presence = usePresence(currentUser);
@@ -89,6 +80,17 @@ export const ChatProvider = ({ children }) => {
     setSharedKeysCache,
     activeChatId,
     e2eePrivateKey
+  });
+
+  const offline = useOfflineSync({
+    currentUser,
+    watchConfirmedDelete: loader.watchConfirmedDelete,
+    noteConfirmedDelete: loader.noteConfirmedDelete,
+    chats,
+    setChats,
+    e2eePrivateKeyRef,
+    sharedKeysCacheRef,
+    setSharedKeysCache
   });
 
   const actions = useChatActions({
